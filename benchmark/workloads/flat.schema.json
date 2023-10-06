@@ -1,0 +1,5 @@
+{"type": "object",
+ "properties": {"values": {"type": "array", "items": {"type": "integer"}},
+                "name": {"type": "string"},
+                "active": {"type": "boolean"}},
+ "required": ["values", "name"]}

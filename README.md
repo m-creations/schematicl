@@ -18,7 +18,14 @@ Status: work in progress, no release yet.
     sbcl --eval '(asdf:test-system "schematicl-jsonschema")'
 
 The first command fetches the official JSON Schema Test Suite at a pinned
-commit into `vendor/`.
+commit into `vendor/`. The tests need hu.dwim.stefil.
+
+## Benchmark
+
+    script/benchmark.sh
+
+prints, per workload, the time of one validation in nanoseconds (the
+minimum of five runs), the spread of the runs and the bytes allocated.
 
 ## Licence
 

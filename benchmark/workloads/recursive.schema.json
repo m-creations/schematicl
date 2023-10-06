@@ -1,0 +1,6 @@
+{"$ref": "#/$defs/node",
+ "$defs": {"node": {"type": "object",
+                    "properties": {"id": {"type": "integer"},
+                                   "kids": {"type": "array",
+                                            "items": {"$ref": "#/$defs/node"}}},
+                    "required": ["id"]}}}

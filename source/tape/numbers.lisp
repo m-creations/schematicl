@@ -1,0 +1,142 @@
+;;;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+(in-package #:schematicl-tape)
+
+(define-accessor signed-value (words index) (words index)
+    "The value of the number at INDEX, whose tag is +SIGNED+."
+  (sb-c::mask-signed-field 64 (aref words (1+ index))))
+
+(define-accessor unsigned-value (words index) (words index)
+    "The value of the number at INDEX, whose tag is +UNSIGNED+."
+  (aref words (1+ index)))
+
+(define-accessor double-value (words index) (words index)
+    "The value of the number at INDEX, whose tag is +DOUBLE+: the double
+nearest to the literal."
+  (sb-kernel:%make-double-float
+   (sb-c::mask-signed-field 64 (aref words (1+ index)))))
+
+(define-accessor number-range (strings word) (octets word)
+    "The start and end offsets of the raw token of the number whose
+first word is WORD, as two values."
+  (jaysimd:tape-number-bounds strings word))
+
+(defconstant +tiny-exponent+ -1024
+  "A non-zero number below ten to this power in magnitude is read as a
+TINY.")
+
+(defconstant +exponent-clamp+ 1000000000)
+
+(defstruct (tiny (:constructor make-tiny (negative-p digits exponent))
+                 (:copier nil))
+  "A non-zero number too close to zero to be represented as a ratio:
+DIGITS times ten to the power EXPONENT, negated when NEGATIVE-P. DIGITS
+has no trailing zero."
+  (negative-p nil :type boolean :read-only t)
+  (digits 1 :type (integer 1) :read-only t)
+  (exponent 0 :type integer :read-only t))
+
+(defun read-exact-number (octets start end)
+  "The exact value of the JSON number token in OCTETS between START and
+END: an integer, a ratio, or a TINY for a non-zero value below ten to
+the power +TINY-EXPONENT+ in magnitude."
+  (declare (type octets octets) (type fixnum start end))
+  (let ((position start)
+        (negative nil)
+        (digits 0)
+        (significant 0)
+        (scale 0)
+        (chunk 0)
+        (chunk-length 0))
+    (declare (type fixnum position significant chunk-length)
+             (type (unsigned-byte 62) chunk))
+    (labels ((peek ()
+               (if (< position end) (aref octets position) 0))
+             (digit-p (byte)
+               (<= 48 byte 57))
+             (flush ()
+               (setf digits (+ (* digits (expt 10 chunk-length)) chunk)
+                     chunk 0
+                     chunk-length 0))
+             (read-digits ()
+               ;; returns the number of digits read
+               (loop for byte = (peek)
+                     while (digit-p byte)
+                     count t
+                     do (setf chunk (+ (* chunk 10) (- byte 48)))
+                        (incf chunk-length)
+                        (when (or (plusp significant) (/= byte 48))
+                          (incf significant))
+                        (when (= chunk-length 18) (flush))
+                        (incf position))))
+      (when (= (peek) 45)
+        (setf negative t)
+        (incf position))
+      (when (zerop (read-digits))
+        (error "Not a number token."))
+      (when (= (peek) 46)
+        (incf position)
+        (decf scale (read-digits)))
+      (flush)
+      (when (member (peek) '(101 69))
+        (incf position)
+        (let ((sign 1) (exponent 0))
+          (case (peek)
+            (45 (setf sign -1) (incf position))
+            (43 (incf position)))
+          (loop for byte = (peek)
+                while (digit-p byte)
+                do (setf exponent (min +exponent-clamp+
+                                       (+ (* exponent 10) (- byte 48))))
+                   (incf position))
+          (incf scale (* sign exponent))))
+      (unless (= position end)
+        (error "Not a number token.")))
+    (cond ((zerop digits) 0)
+          ((<= (+ significant scale) +tiny-exponent+)
+           (loop
+             (multiple-value-bind (quotient remainder) (floor digits 10)
+               (unless (zerop remainder) (return))
+               (setf digits quotient)
+               (incf scale)))
+           (make-tiny negative digits scale))
+          ((> (+ significant scale) (- +tiny-exponent+))
+           (error "Number token beyond the supported magnitude."))
+          (t (let ((value (if (minusp scale)
+                              (/ digits (expt 10 (- scale)))
+                              (* digits (expt 10 scale)))))
+               (if negative (- value) value))))))
+
+(defun exact-value (words strings index)
+  "The exact value of the number at INDEX, read from its raw token; see
+READ-EXACT-NUMBER."
+  (declare (type words words) (type octets strings) (type index index))
+  (multiple-value-bind (start end) (number-range strings (word words index))
+    (read-exact-number strings start end)))
+
+(defun exact-compare (value constant)
+  "-1, 0 or 1 as VALUE, a result of READ-EXACT-NUMBER, is below, equal
+to or above the rational CONSTANT. CONSTANT is zero or at least ten to
+the power +TINY-EXPONENT+ in magnitude."
+  (cond ((tiny-p value)
+         (cond ((plusp constant) -1)
+               ((minusp constant) 1)
+               ((tiny-negative-p value) -1)
+               (t 1)))
+        ((< value constant) -1)
+        ((> value constant) 1)
+        (t 0)))
+
+(defun integral-double-p (words strings index)
+  (declare (type words words) (type octets strings) (type index index))
+  (let ((double (double-value words index)))
+    (and (= double (ftruncate double))
+         (integerp (exact-value words strings index)))))
+
+(define-accessor integral-number-p (words strings index) (words octets index)
+    "True when the value at INDEX is a number whose exact value is an
+integer."
+  (let ((tag (tag (aref words index))))
+    (cond ((or (= tag +signed+) (= tag +unsigned+)) t)
+          ((= tag +double+) (integral-double-p words strings index))
+          (t nil))))
