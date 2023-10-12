@@ -14,6 +14,8 @@
   "Run every test and signal an error when one fails."
   (let ((result (without-debugging (schematicl-tests))))
     (format t "~&~a~%" result)
+    (map nil (lambda (failure) (format t "~&~a~%" failure))
+         (hu.dwim.stefil::failure-descriptions-of result))
     (unless (zerop (length (hu.dwim.stefil::failure-descriptions-of result)))
       (error "test suite failed: ~a" result))
     result))

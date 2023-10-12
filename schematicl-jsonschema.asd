@@ -6,11 +6,20 @@ code that validates documents on the jaysimd tape."
   :author "m-creations GmbH"
   :licence "AGPL-3.0-or-later"
   :version "0.1.0"
-  :depends-on ("schematicl-tape")
+  :depends-on ("schematicl-tape" "cl-ppcre")
   :pathname "source/jsonschema"
   :serial t
   :components ((:file "package")
-               (:file "validator"))
+               (:file "conditions")
+               (:file "json")
+               (:file "uri")
+               (:file "dialect")
+               (:file "metaschemas")
+               (:file "regex")
+               (:file "schema")
+               (:file "interpreter")
+               (:file "validator")
+               (:file "compile"))
   :in-order-to ((test-op (test-op "schematicl-jsonschema/test"))))
 
 (defsystem "schematicl-jsonschema/test"
@@ -20,7 +29,10 @@ code that validates documents on the jaysimd tape."
   :serial t
   :components ((:file "package")
                (:file "tape")
-               (:file "numbers"))
+               (:file "numbers")
+               (:file "values")
+               (:file "interface")
+               (:file "suite"))
   :perform (test-op (op c)
              (uiop:symbol-call '#:schematicl-jsonschema/test '#:run-tests)))
 

@@ -10,7 +10,22 @@ Status: work in progress, no release yet.
 ## Requirements
 
 - SBCL on x86-64 with AVX2
-- jaysimd
+- jaysimd, cl-ppcre
+
+## Use
+
+    (let ((validator (schematicl-jsonschema:compile-schema
+                      "{\"type\": \"object\", \"required\": [\"id\"]}")))
+      (schematicl-jsonschema:validate
+       validator (jaysimd:parse-document "{\"id\": 7}")))
+
+`compile-schema` accepts JSON text, a pathname or a jaysimd document.
+The dialects are Draft 4, Draft 6, Draft 7, 2019-09 and 2020-12; a
+schema names its dialect with `$schema`, and `:default-dialect`
+(`:draft2020-12` unless given) applies otherwise. References to other
+documents are resolved through `*schema-resolver*` or the `:resolver`
+argument; the library opens no network connection. `validate` returns
+true or false.
 
 ## Tests
 

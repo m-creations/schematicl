@@ -4,6 +4,13 @@
   (:use #:cl)
   (:local-nicknames (#:tape #:schematicl-tape))
   (:export
+   #:compile-schema
+   #:*schema-resolver*
    #:validator
    #:validator-p
-   #:validate))
+   #:validate
+   #:schema-error
+   #:schema-error-message
+   #:schema-error-location
+   #:validation-error
+   #:recursion-limit-exceeded))

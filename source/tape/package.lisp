@@ -46,6 +46,7 @@
    #:double-value
    #:number-range
    #:read-exact-number
+   #:+tiny-exponent+
    #:tiny #:tiny-p #:tiny-negative-p #:tiny-digits #:tiny-exponent
    #:exact-value
    #:exact-compare
