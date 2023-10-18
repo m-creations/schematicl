@@ -252,3 +252,10 @@ keys of VALUE."
                        (mark name)))))
 
         (values t evaluated)))))
+
+(defun interpreter-validator (raw default-dialect resolver)
+  "A validator that interprets the schema RAW, a value tree."
+  (let ((root (load-schema raw default-dialect resolver)))
+    (%make-validator
+     (lambda (words strings index)
+       (interpret root (read-value words strings index))))))

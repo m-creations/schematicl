@@ -132,6 +132,25 @@ Returns NIL; RETURN leaves the loop."
            ,@body
            (setf ,member (after ,vector ,value)))))))
 
+(defun count-children (words index)
+  (declare (type words words) (type index index))
+  (let ((count 0)
+        (object (object-p (word words index))))
+    (declare (type index count))
+    (do-elements (child words index)
+      (incf count)
+      ;; a member is a name followed by a value
+      (when object (setf child (1+ child))))
+    count))
+
+(define-accessor child-count (words index) (words index)
+    "The number of elements of the array, or of members of the object,
+at INDEX."
+  (let ((count (container-count (aref words index))))
+    (if (< count +saturated-count+)
+        count
+        (count-children words index))))
+
 (define-accessor short-length (word) (word)
     "The length in bytes of the short string WORD."
   (ldb (byte 8 48) word))
@@ -157,6 +176,18 @@ integer. All of them must lie inside STRINGS." bytes)
      (aref strings (+ offset ,(1- bytes)))
      (sb-sys:with-pinned-objects (strings)
        (,reader (sb-sys:vector-sap strings) offset))))
+
+(defun count-code-points (strings start end)
+  "The number of Unicode code points in the UTF-8 bytes of STRINGS
+between START and END."
+  (declare (type octets strings) (type offset start end)
+           (optimize (speed 3) (safety 0)))
+  (let ((count 0))
+    (declare (type offset count))
+    (loop for i of-type offset from start below end
+          do (unless (= (logand (aref strings i) #xC0) #x80)
+               (incf count)))
+    count))
 
 (define-load load-16 2 sb-sys:sap-ref-16)
 (define-load load-32 4 sb-sys:sap-ref-32)

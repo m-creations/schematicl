@@ -24,6 +24,7 @@
    #:container-end
    #:container-count
    #:+saturated-count+
+   #:child-count
    #:after
    #:do-members
    #:do-elements
@@ -32,6 +33,7 @@
    #:string-offset
    #:string-range
    #:load-8 #:load-16 #:load-32 #:load-64
+   #:count-code-points
    ;; names
    #:utf-8-octets
    #:octets=-form
@@ -40,6 +42,10 @@
    #:name-case-form
    #:name-case
    #:string-word=
+   ;; patterns
+   #:simple-pattern
+   #:parse-simple-pattern
+   #:simple-pattern-form
    ;; numbers
    #:signed-value
    #:unsigned-value
@@ -50,4 +56,9 @@
    #:tiny #:tiny-p #:tiny-negative-p #:tiny-digits #:tiny-exponent
    #:exact-value
    #:exact-compare
+   #:exact-at-least-p
+   #:exact-at-most-p
+   #:exact-multiple-p
+   #:exact-member-p
+   #:double-bracket
    #:integral-number-p))

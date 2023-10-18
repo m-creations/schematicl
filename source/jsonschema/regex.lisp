@@ -96,5 +96,6 @@ meaning in cl-ppcre differs from ECMA-262."
   "A cl-ppcre scanner that searches for the ECMA-262 regular expression
 SOURCE. Signals an error when the pattern is malformed."
   (let ((cl-ppcre:*property-resolver* #'unicode-property))
+    ;; a tree that is a bare string would be parsed again as a pattern
     (cl-ppcre:create-scanner
-     (translate-regex-tree (cl-ppcre:parse-string source)))))
+     (list :sequence (translate-regex-tree (cl-ppcre:parse-string source))))))

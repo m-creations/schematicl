@@ -35,6 +35,9 @@
 (defun specimen (function)
   (cons "specimen" (jsonschema::%make-validator function)))
 
+(defun compiled (schema-file)
+  (cons "compiled" (jsonschema:compile-schema (workload-file schema-file))))
+
 (defun workloads ()
   (flet ((file (name) (file-octets (workload-file name))))
     (list
@@ -45,7 +48,8 @@
                     :instance (file "enum.instance.json")
                     :invalid '("\"coppex\"" "\"coppe\"" "\"coppers\"" "\"xopper\""
                                "\"\"" "7" "null" "[\"copper\"]")
-                    :contenders (list (specimen #'enum-specimen)))
+                    :contenders (list (compiled "enum.schema.json")
+                                      (specimen #'enum-specimen)))
      (make-workload :name "flat" :target 100
                     :instance (file "flat.instance.json")
                     :invalid '("[]" "{}" "{\"values\":[1]}" "{\"name\":\"n\"}"
@@ -54,24 +58,28 @@
                                "{\"values\":[],\"name\":1}"
                                "{\"values\":[],\"name\":\"n\",\"active\":0}"
                                "{\"values\":[],\"values\":[\"x\"],\"name\":\"n\"}")
-                    :contenders (list (specimen #'flat-specimen)))
+                    :contenders (list (compiled "flat.schema.json")
+                                      (specimen #'flat-specimen)))
      (make-workload :name "numbers" :target 700
                     :instance (file "numbers.instance.json")
                     :invalid '("{}" "[1,2,-1]" "[1,-0.5]" "[\"1\"]" "[1,null]"
                                "[-1e-999999]" "[5,-9223372036854775808]")
-                    :contenders (list (specimen #'numbers-specimen)))
+                    :contenders (list (compiled "numbers.schema.json")
+                                      (specimen #'numbers-specimen)))
      (make-workload :name "recursive" :target 450
                     :instance (file "recursive.instance.json")
                     :invalid '("[]" "{}" "{\"id\":1.5}" "{\"id\":1,\"kids\":{}}"
                                "{\"id\":1,\"kids\":[{\"id\":2},{}]}"
                                "{\"id\":1,\"kids\":[{\"id\":2,\"kids\":[{\"id\":\"3\"}]}]}")
-                    :contenders (list (specimen #'recursive-specimen)))
+                    :contenders (list (compiled "recursive.schema.json")
+                                      (specimen #'recursive-specimen)))
      (make-workload :name "strings" :target 1700
                     :instance (file "strings.instance.json")
                     :invalid '("{}" "[\"a\"]" "[\"ab\",\"aB\"]" "[\"ab\",7]"
                                "[\"abcdefghijklmnopqrstu\"]" "[\"ab\",\"a-b\"]"
                                "[\"gr\\u00fcn\"]")
-                    :contenders (list (specimen #'strings-specimen)))
+                    :contenders (list (compiled "strings.schema.json")
+                                      (specimen #'strings-specimen)))
      (make-workload :name "scaling/100" :unit 100
                     :instance (scaling-instance 100)
                     :invalid '("[{}]")

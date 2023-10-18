@@ -11,7 +11,12 @@
     ("draft2019-09" . :draft2019-09) ("draft2020-12" . :draft2020-12)))
 
 (defparameter *engines*
-  (list (cons "interpreter" 'jsonschema::interpreter-validator))
+  (list (cons "interpreter" 'jsonschema::interpreter-validator)
+        (cons "checked"
+              (lambda (schema dialect resolver)
+                (jsonschema::compiled-validator schema dialect resolver
+                                                :variant :checked)))
+        (cons "fast" 'jsonschema::compiled-validator))
   "The engines every test runs through: (label . function), the function
 taking a schema as a value tree, the default dialect and a resolver and
 returning a validator.")
@@ -38,6 +43,7 @@ work is finished.")
   (run 0)
   (passed 0)
   (failures '())       ; (file group test problems)
+  (fallbacks '())      ; (file . count) for files whose tests fell back
   (not-runnable '()))  ; (file reason)
 
 (defun member-index (words strings object name)
@@ -112,12 +118,21 @@ with OPTIONAL those of its optional subdirectory. Returns a TALLY."
                    *skipped-files*)
           (push (list (file-namestring pathname) "skipped")
                 (tally-not-runnable tally))
-          (run-suite-file pathname dialect tally)))
+          (let ((before jsonschema::**fallback-count**))
+            (run-suite-file pathname dialect tally)
+            (when (> jsonschema::**fallback-count** before)
+              (push (cons (file-namestring pathname)
+                          (- jsonschema::**fallback-count** before))
+                    (tally-fallbacks tally))))))
     tally))
 
 (defun report-tally (label tally &key (details 0))
   (format t "~&~14a ~5d run ~5d passed ~5d failed~%" label (tally-run tally)
           (tally-passed tally) (length (tally-failures tally)))
+  (when (tally-fallbacks tally)
+    (format t "~&  fallbacks:~:{ ~a ~d~:^,~}~%"
+            (loop for (file . count) in (reverse (tally-fallbacks tally))
+                  collect (list file count))))
   (loop for (file reason) in (reverse (tally-not-runnable tally))
         do (format t "~&  not runnable: ~a: ~a~%" file reason))
   (loop for (file group test problems) in (reverse (tally-failures tally))

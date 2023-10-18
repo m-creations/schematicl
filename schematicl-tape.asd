@@ -13,4 +13,5 @@ jaysimd tape: typed access, name matching, exact numbers."
                (:file "policy")
                (:file "access")
                (:file "names")
-               (:file "numbers")))
+               (:file "numbers")
+               (:file "patterns")))

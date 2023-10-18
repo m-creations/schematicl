@@ -140,3 +140,61 @@ integer."
     (cond ((or (= tag +signed+) (= tag +unsigned+)) t)
           ((= tag +double+) (integral-double-p words strings index))
           (t nil))))
+
+(defun exact-at-least-p (words strings index constant exclusive)
+  "True when the number at INDEX is at least the rational CONSTANT, or
+greater than it when EXCLUSIVE."
+  (let ((comparison (exact-compare (exact-value words strings index) constant)))
+    (if exclusive (plusp comparison) (>= comparison 0))))
+
+(defun exact-at-most-p (words strings index constant exclusive)
+  "True when the number at INDEX is at most the rational CONSTANT, or
+less than it when EXCLUSIVE."
+  (let ((comparison (exact-compare (exact-value words strings index) constant)))
+    (if exclusive (minusp comparison) (<= comparison 0))))
+
+(defun exact-multiple-p (words strings index constant)
+  "True when the number at INDEX is an integral multiple of the positive
+rational CONSTANT."
+  (let ((value (exact-value words strings index)))
+    (and (rationalp value) (integerp (/ value constant)))))
+
+(defun exact-member-p (words strings index constants)
+  "True when the number at INDEX equals one of the rationals in the
+vector CONSTANTS."
+  (let ((value (exact-value words strings index)))
+    (and (rationalp value) (find value constants :test #'=) t)))
+
+(defun double-neighbour (double direction)
+  "The next double above DOUBLE when DIRECTION is 1, below when -1."
+  (let ((bits (logior (ash (ldb (byte 32 0) (sb-kernel:double-float-high-bits double))
+                           32)
+                      (sb-kernel:double-float-low-bits double))))
+    (flet ((from-bits (bits)
+             (sb-kernel:make-double-float
+              (let ((high (ldb (byte 32 32) bits)))
+                (if (logbitp 31 high) (- high (ash 1 32)) high))
+              (ldb (byte 32 0) bits))))
+      (cond ((zerop double)
+             (from-bits (if (plusp direction) 1 (logior (ash 1 63) 1))))
+            ((eq (plusp double) (plusp direction)) (from-bits (1+ bits)))
+            (t (from-bits (1- bits)))))))
+
+(defun double-bracket (constant)
+  "The largest double not above the rational CONSTANT and the smallest
+double not below it, as two values; NIL when CONSTANT lies beyond the
+range of doubles."
+  (when (<= (abs constant) (rational most-positive-double-float))
+    (let ((low (handler-case (coerce constant 'double-float)
+                 (arithmetic-error () 0d0))))
+      (loop while (> (rational low) constant)
+            do (setf low (double-neighbour low -1)))
+      (loop for next = (double-neighbour low 1)
+            while (and (<= next most-positive-double-float)
+                       (<= (rational next) constant))
+            do (setf low next))
+      (when (zerop low) (setf low 0d0))
+      (let ((high (if (= (rational low) constant)
+                      low
+                      (double-neighbour low 1))))
+        (values low (if (zerop high) 0d0 high))))))

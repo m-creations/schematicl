@@ -1,0 +1,554 @@
+;;;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+(in-package #:schematicl-jsonschema)
+
+(defparameter *inline-limit* 40
+  "A term used more than once and larger than this is compiled as a
+function instead of being expanded at each use.")
+
+(defvar *root*)          ; the root term
+(defvar *uses*)          ; term -> number of uses
+(defvar *sizes*)         ; term -> size
+(defvar *functions*)     ; term -> name of its function
+(defvar *queue*)         ; function terms whose definition is still to emit
+(defvar *depth-terms*)   ; term -> true when its function takes a depth
+(defvar *depth* nil)     ; the depth variable in scope, or NIL
+
+(defun map-terms (function tree)
+  "Call FUNCTION on every term in the formula TREE."
+  (cond ((term-p tree) (funcall function tree))
+        ((consp tree)
+         (map-terms function (car tree))
+         (map-terms function (cdr tree)))))
+
+(defun count-uses (root)
+  (let ((uses (make-hash-table :test 'eq))
+        (seen (make-hash-table :test 'eq)))
+    (labels ((visit (term)
+               (unless (gethash term seen)
+                 (setf (gethash term seen) t)
+                 (map-terms (lambda (child)
+                              (incf (gethash child uses 0))
+                              (visit child))
+                            (coerce (term-cases term) 'list)))))
+      (visit root))
+    uses))
+
+(defun function-term-p (term)
+  (or (term-node term)
+      (eq term *root*)
+      (and (> (gethash term *uses* 0) 1)
+           (> (term-size term) *inline-limit*))))
+
+(defun term-size (term)
+  (or (gethash term *sizes*)
+      (setf (gethash term *sizes*)
+            (labels ((size (tree)
+                       (cond ((term-p tree)
+                              (if (function-term-p tree) 1 (term-size tree)))
+                             ((consp tree)
+                              (+ (size (car tree)) (size (cdr tree))))
+                             ((null tree) 0)
+                             (t 1))))
+              (size (coerce (term-cases term) 'list))))))
+
+(defun term-name (term)
+  "The name of the function of TERM; the first request queues its
+definition."
+  (or (gethash term *functions*)
+      (progn (push term *queue*)
+             (setf (gethash term *functions*)
+                   (make-symbol (format nil "TERM-~d" (term-id term)))))))
+
+(defun same-value-calls (formula)
+  "The terms that FORMULA calls on the value it is applied to."
+  (let ((calls '()))
+    (labels ((visit (formula)
+               (when (consp formula)
+                 (dolist (check (rest formula))
+                   (case (first check)
+                     (:call (pushnew (second check) calls))
+                     ((:or :one-of :not :if) (mapc #'visit (rest check)))
+                     (:members
+                      (loop for (nil . dependent) in (fifth check)
+                            do (visit dependent))))))))
+      (visit formula))
+    calls))
+
+(defun find-depth-terms (root)
+  "A table of the function terms that can reach themselves through calls
+on the same value."
+  (let ((edges (make-hash-table :test 'eq))
+        (result (make-hash-table :test 'eq)))
+    (labels ((collect (term)
+               (unless (nth-value 1 (gethash term edges))
+                 (setf (gethash term edges)
+                       (remove-duplicates
+                        (loop for formula across (term-cases term)
+                              append (same-value-calls formula))))
+                 (map-terms #'collect (coerce (term-cases term) 'list))))
+             (reaches-p (from target seen)
+               (dolist (next (gethash from edges))
+                 (when (or (eq next target)
+                           (and (not (gethash next seen))
+                                (progn (setf (gethash next seen) t)
+                                       (reaches-p next target seen))))
+                   (return t)))))
+      (collect root)
+      (maphash (lambda (term callees)
+                 (when (and callees
+                            (reaches-p term term (make-hash-table :test 'eq)))
+                   (setf (gethash term result) t)))
+               edges))
+    result))
+
+(defun emit-call (term at)
+  `(,(term-name term) ,at
+    ,@(when (gethash term *depth-terms*)
+        (list (if *depth* `(1+ ,*depth*) 0)))))
+
+(defstruct (env (:copier nil))
+  at      ; variable: the index of the value
+  word    ; variable: its tape word
+  start   ; strings: variables for the range of the bytes
+  end
+  mode    ; numbers: :SIGNED, :UNSIGNED or :DOUBLE
+  value)  ; numbers: variable with the value in that representation
+
+(defun and-forms (forms)
+  "A form that is true when all FORMS are, folded where they are
+constant."
+  (let ((open (remove t forms)))
+    (cond ((member nil open) nil)
+          ((null open) t)
+          ((null (rest open)) (first open))
+          (t `(and ,@open)))))
+
+(defun emit-string-case (formula at word)
+  (let* ((start (gensym "START")) (end (gensym "END"))
+         (form (emit-formula formula +case-string+
+                             (make-env :at at :word word :start start
+                                       :end end))))
+    (if (member form '(t nil))
+        form
+        `(multiple-value-bind (,start ,end) (tape:string-range strings ,word)
+           (declare (type tape:offset ,start ,end) (ignorable ,start ,end))
+           ,form))))
+
+(defun emit-number-case (formula at word mode)
+  (let* ((value (gensym "VALUE"))
+         (form (emit-formula formula +case-number+
+                             (make-env :at at :word word :mode mode
+                                       :value value))))
+    (if (member form '(t nil))
+        form
+        (multiple-value-bind (reader type)
+            (ecase mode
+              (:signed (values 'tape:signed-value '(signed-byte 64)))
+              (:unsigned (values 'tape:unsigned-value '(unsigned-byte 64)))
+              (:double (values 'tape:double-value 'double-float)))
+          `(let ((,value (,reader words ,at)))
+             (declare (type ,type ,value) (ignorable ,value))
+             ,form)))))
+
+(defun emit-dispatch (cases at)
+  "A form that is true when the value at the index in the variable AT
+satisfies CASES."
+  (cond ((every (lambda (formula) (eq formula :pass)) cases) t)
+        ((every (lambda (formula) (eq formula :fail)) cases) nil)
+        (t
+         (let* ((word (gensym "WORD")) (tag (gensym "TAG"))
+                (env (make-env :at at :word word))
+                (number (aref cases +case-number+))
+                (string (emit-string-case (aref cases +case-string+) at word))
+                (clauses
+                  (list
+                   (list `(= ,tag tape:+object+)
+                         (emit-formula (aref cases +case-object+)
+                                       +case-object+ env))
+                   (list `(= ,tag tape:+array+)
+                         (emit-formula (aref cases +case-array+)
+                                       +case-array+ env))
+                   (list `(or (= ,tag tape:+short-string+)
+                              (= ,tag tape:+long-string+))
+                         string)
+                   (list `(= ,tag tape:+signed+)
+                         (emit-number-case number at word :signed))
+                   (list `(= ,tag tape:+double+)
+                         (emit-number-case number at word :double))
+                   (list `(= ,tag tape:+unsigned+)
+                         (emit-number-case number at word :unsigned))
+                   (list `(= ,tag tape:+true+)
+                         (emit-formula (aref cases +case-true+)
+                                       +case-true+ env))
+                   (list `(= ,tag tape:+false+)
+                         (emit-formula (aref cases +case-false+)
+                                       +case-false+ env))
+                   (list `(= ,tag tape:+null+)
+                         (emit-formula (aref cases +case-null+)
+                                       +case-null+ env)))))
+           `(let* ((,word (tape:word words ,at))
+                   (,tag (tape:tag ,word)))
+              (declare (type tape:word ,word) (ignorable ,word ,tag))
+              (cond ,@(remove nil clauses :key #'second)
+                    (t nil)))))))
+
+(defun apply-term (term index)
+  "A form that is true when the child value at the index INDEX, a form,
+satisfies TERM."
+  (let ((*depth* nil))
+    (cond ((term-pass-p term) t)
+          ((function-term-p term) (emit-call term index))
+          (t (let ((at (gensym "AT")))
+               `(let ((,at ,index))
+                  (declare (type tape:index ,at) (ignorable ,at))
+                  ,(emit-dispatch (term-cases term) at)))))))
+
+(defun check-cost (check)
+  (case (first check)
+    ((:integer :min :max :multiple :number-enum :min-length :max-length
+      :min-items :max-items :min-properties :max-properties)
+     0)
+    (:string-enum 1)
+    ((:items :contains :members) 2)
+    ((:pattern :unique :value-enum) 3)
+    ((:or :one-of :not :if) 4)
+    (:call 5)
+    (t 6)))
+
+(defun emit-formula (formula type env)
+  "A form that is true when the value described by ENV, of the case
+TYPE, satisfies FORMULA."
+  (case formula
+    (:pass t)
+    (:fail nil)
+    (t (and-forms (mapcar (lambda (check) (emit-check check type env))
+                          (stable-sort (copy-list (rest formula)) #'<
+                                       :key #'check-cost))))))
+
+(defun emit-check (check type env)
+  (flet ((sub (formula) (emit-formula formula type env)))
+    (case (first check)
+      (:or (let ((forms (mapcar #'sub (rest check))))
+             (if (member t forms)
+                 t
+                 `(or ,@(remove nil forms)))))
+      (:one-of
+       (let ((count (gensym "COUNT")))
+         `(let ((,count 0))
+            (declare (type fixnum ,count))
+            ,@(loop for formula in (rest check)
+                    collect `(when ,(sub formula) (incf ,count)))
+            (= ,count 1))))
+      (:not `(not ,(sub (second check))))
+      (:if `(if ,(sub (second check))
+                ,(sub (third check))
+                ,(sub (fourth check))))
+      (:call (emit-call (second check) (env-at env)))
+      (:fallback `(fallback ,(second check) words strings ,(env-at env)))
+      (:value-enum
+       `(equal-any-p words strings ,(env-at env) ',(rest check)))
+      (t (ecase type
+           (#.+case-number+ (emit-number-check check env))
+           (#.+case-string+ (emit-string-check check env))
+           (#.+case-array+ (emit-array-check check env))
+           (#.+case-object+ (emit-object-check check env)))))))
+
+(defun mode-range (mode)
+  (ecase mode
+    (:signed (values (- (expt 2 63)) (1- (expt 2 63))))
+    (:unsigned (values (expt 2 63) (1- (expt 2 64))))))
+
+(defun round-up (rational)
+  "The smallest integer not below RATIONAL."
+  (- (floor (- rational))))
+
+(defun emit-bound (kind constant exclusive env)
+  (let ((value (env-value env))
+        (exact `(,(if (eq kind :min) 'tape:exact-at-least-p 'tape:exact-at-most-p)
+                 words strings ,(env-at env) ,constant ,exclusive)))
+    (if (eq (env-mode env) :double)
+        (multiple-value-bind (low high) (tape:double-bracket constant)
+          (cond ((null low) exact)
+                ((eq kind :min)
+                 `(or (> ,value ,high) (and (>= ,value ,low) ,exact)))
+                (t `(or (< ,value ,low) (and (<= ,value ,high) ,exact)))))
+        (multiple-value-bind (lowest highest) (mode-range (env-mode env))
+          (if (eq kind :min)
+              (let ((threshold (if exclusive
+                                   (1+ (floor constant))
+                                   (round-up constant))))
+                (cond ((<= threshold lowest) t)
+                      ((> threshold highest) nil)
+                      (t `(>= ,value ,threshold))))
+              (let ((threshold (if exclusive
+                                   (1- (round-up constant))
+                                   (floor constant))))
+                (cond ((>= threshold highest) t)
+                      ((< threshold lowest) nil)
+                      (t `(<= ,value ,threshold)))))))))
+
+(defun emit-number-check (check env)
+  (let ((mode (env-mode env))
+        (value (env-value env))
+        (at (env-at env)))
+    (ecase (first check)
+      (:integer
+       (if (eq mode :double)
+           `(tape:integral-number-p words strings ,at)
+           t))
+      ((:min :max)
+       (emit-bound (first check) (second check) (third check) env))
+      (:multiple
+       (let ((numerator (numerator (second check))))
+         (cond ((eq mode :double)
+                `(tape:exact-multiple-p words strings ,at ,(second check)))
+               ((<= numerator (nth-value 1 (mode-range :signed)))
+                `(zerop (rem ,value ,numerator)))
+               ((eq mode :signed)
+                `(tape:exact-multiple-p words strings ,at ,(second check)))
+               ((<= numerator (nth-value 1 (mode-range :unsigned)))
+                `(zerop (rem ,value ,numerator)))
+               (t nil))))
+      (:number-enum
+       (if (eq mode :double)
+           `(tape:exact-member-p words strings ,at
+                                 ,(coerce (rest check) 'simple-vector))
+           (multiple-value-bind (lowest highest) (mode-range mode)
+             (let ((candidates (remove-if-not
+                                (lambda (constant)
+                                  (and (integerp constant)
+                                       (<= lowest constant highest)))
+                                (rest check))))
+               (and candidates
+                    `(or ,@(loop for constant in candidates
+                                 collect `(= ,value ,constant)))))))))))
+
+(defun emit-string-check (check env)
+  (let ((start (env-start env)) (end (env-end env)))
+    (ecase (first check)
+      (:min-length
+       (let ((minimum (second check)))
+         `(and (>= (- ,end ,start) ,minimum)
+               (or (>= (- ,end ,start) ,(* 4 minimum))
+                   (>= (tape:count-code-points strings ,start ,end)
+                       ,minimum)))))
+      (:max-length
+       (let ((maximum (second check)))
+         `(or (<= (- ,end ,start) ,maximum)
+              (and (<= (- ,end ,start) ,(* 4 maximum))
+                   (<= (tape:count-code-points strings ,start ,end)
+                       ,maximum)))))
+      (:pattern
+       (let ((simple (tape:parse-simple-pattern
+                      (pattern-source (second check)))))
+         (or (and simple
+                  (tape:simple-pattern-form simple 'strings start end))
+             `(pattern-matches-p ,(pattern-scanner (second check))
+                                 strings ,start ,end))))
+      (:string-enum
+       (tape:name-case-form 'strings (env-word env)
+                            (list (cons (rest check) '(t)))
+                            '(nil))))))
+
+(defun emit-array-check (check env)
+  (let ((at (env-at env)))
+    (ecase (first check)
+      (:min-items `(>= (tape:child-count words ,at) ,(second check)))
+      (:max-items `(<= (tape:child-count words ,at) ,(second check)))
+      (:unique `(unique-items-p words strings ,at))
+      (:items
+       (destructuring-bind (positional rest) (rest check)
+         (let ((block (gensym "ITEMS")) (element (gensym "ELEMENT"))
+               (position (gensym "POSITION")))
+           (flet ((must (form)
+                    (if (eq form t)
+                        nil
+                        `((unless ,form (return-from ,block nil))))))
+             (if positional
+                 `(block ,block
+                    (let ((,position 0))
+                      (declare (type tape:index ,position))
+                      (tape:do-elements (,element words ,at)
+                        (case ,position
+                          ,@(loop for term in positional
+                                  for i from 0
+                                  collect `(,i ,@(must (apply-term term
+                                                                   element))))
+                          (t ,@(and rest (must (apply-term rest element)))))
+                        (incf ,position)))
+                    t)
+                 `(block ,block
+                    (tape:do-elements (,element words ,at)
+                      ,@(must (apply-term rest element)))
+                    t))))))
+      (:contains
+       (destructuring-bind (term minimum maximum) (rest check)
+         (let ((block (gensym "CONTAINS")) (element (gensym "ELEMENT"))
+               (count (gensym "COUNT")))
+           `(block ,block
+              (let ((,count 0))
+                (declare (type tape:index ,count))
+                (tape:do-elements (,element words ,at)
+                  (when ,(apply-term term element)
+                    (incf ,count)
+                    ,(if maximum
+                         `(when (> ,count ,maximum)
+                            (return-from ,block nil))
+                         `(when (>= ,count ,minimum)
+                            (return-from ,block t)))))
+                (>= ,count ,minimum)))))))))
+
+(defun member-terms (name origins)
+  "The terms that apply to the value of the member NAME."
+  (loop for (properties patterns additional) in origins
+        append (let ((property (assoc name properties :test #'string=))
+                     (matching (loop for (pattern . term) in patterns
+                                     when (matches-p pattern name)
+                                       collect term)))
+                 (append (and property (list (cdr property)))
+                         matching
+                         (and additional (null property) (null matching)
+                              (list additional))))))
+
+(defun emit-members (check env)
+  (destructuring-bind (origins required dependent-required dependents names)
+      (rest check)
+    (let* ((at (env-at env))
+           (observed (remove-duplicates
+                      (append required
+                              (loop for (name . others) in dependent-required
+                                    append (cons name others))
+                              (mapcar #'car dependents))
+                      :test #'string= :from-end t))
+           (known (remove-duplicates
+                   (append (loop for (properties) in origins
+                                 append (mapcar #'car properties))
+                           observed)
+                   :test #'string= :from-end t))
+           (seen (loop repeat (floor (+ (length observed) 61) 62)
+                       collect (gensym "SEEN")))
+           (block (gensym "MEMBERS"))
+           (name (gensym "NAME"))
+           (value (gensym "VALUE"))
+           (name-start (gensym "START"))
+           (name-end (gensym "END"))
+           ;; (pattern term match-variable origin)
+           (matchers (loop for origin in origins
+                           append (loop for (pattern . term) in (second origin)
+                                        collect (list pattern term
+                                                      (gensym "MATCH")
+                                                      origin)))))
+      (labels ((must (form)
+                 (if (eq form t)
+                     nil
+                     `((unless ,form (return-from ,block nil)))))
+               (place (observed-name)
+                 (floor (position observed-name observed :test #'string=) 62))
+               (mark (known-name)
+                 (when (member known-name observed :test #'string=)
+                   (multiple-value-bind (word bit) (place known-name)
+                     `((setf ,(nth word seen)
+                             (logior ,(nth word seen) ,(ash 1 bit)))))))
+               (present (observed-name)
+                 (multiple-value-bind (word bit) (place observed-name)
+                   `(logbitp ,bit ,(nth word seen)))))
+        (let* ((clauses
+                 (loop for known-name in known
+                       collect
+                       `((,known-name)
+                         ,@(must (and-forms
+                                  (loop for term in (member-terms known-name
+                                                                  origins)
+                                        collect (apply-term term value))))
+                         ,@(mark known-name)
+                         nil)))
+               (unknown
+                 (when (or matchers (some #'third origins))
+                   `((multiple-value-bind (,name-start ,name-end)
+                         (tape:string-range strings ,name)
+                       (declare (ignorable ,name-start ,name-end))
+                       (let (,@(loop for (pattern nil match) in matchers
+                                     collect
+                                     `(,match
+                                       (pattern-matches-p
+                                        ,(pattern-scanner pattern)
+                                        strings ,name-start ,name-end))))
+                         ,@(loop for (nil term match) in matchers
+                                 append (must `(or (not ,match)
+                                                   ,(apply-term term value))))
+                         ,@(loop for origin in origins
+                                 when (third origin)
+                                   append
+                                   (must
+                                    `(or ,@(loop for (nil nil match owner)
+                                                   in matchers
+                                                 when (eq owner origin)
+                                                   collect match)
+                                         ,(apply-term (third origin)
+                                                      value)))))))))
+               (name-check
+                 (unless (eq names :pass)
+                   (let ((name-at (gensym "AT")))
+                     (must `(let ((,name-at (1- ,value)))
+                              (declare (type tape:index ,name-at)
+                                       (ignorable ,name-at))
+                              ,(let ((*depth* nil))
+                                 (emit-string-case names name-at name)))))))
+               (epilogue
+                 (and-forms
+                  (append
+                   (mapcar #'present required)
+                   (loop for (dependent-name . others) in dependent-required
+                         collect `(or (not ,(present dependent-name))
+                                      ,(and-forms (mapcar #'present others))))
+                   (loop for (dependent-name . formula) in dependents
+                         collect `(or (not ,(present dependent-name))
+                                      ,(emit-formula formula +case-object+
+                                                     env)))))))
+          (if (or clauses unknown name-check)
+              `(block ,block
+                 (let (,@(loop for variable in seen collect `(,variable 0)))
+                   ,@(when seen
+                       `((declare (type (unsigned-byte 62) ,@seen))))
+                   (tape:do-members (,name ,value words ,at)
+                     ,@name-check
+                     ,(tape:name-case-form 'strings name clauses unknown))
+                   ,epilogue))
+              epilogue))))))
+
+(defun emit-object-check (check env)
+  (let ((at (env-at env)))
+    (ecase (first check)
+      (:min-properties `(>= (tape:child-count words ,at) ,(second check)))
+      (:max-properties `(<= (tape:child-count words ,at) ,(second check)))
+      (:members (emit-members check env)))))
+
+(defun emit-function (term)
+  (let* ((depth (and (gethash term *depth-terms*) (gensym "DEPTH")))
+         (*depth* depth))
+    `(,(term-name term) (at ,@(and depth (list depth)))
+      (declare (type tape:index at) (ignorable at)
+               ,@(and depth `((type fixnum ,depth))))
+      ,@(and depth
+             `((when (> ,depth ,+recursion-limit+)
+                 (recursion-limit-exceeded))))
+      ,(emit-dispatch (term-cases term) 'at))))
+
+(defun generate-form (root)
+  "The lambda expression of a validator for the term ROOT."
+  (let* ((*root* root)
+         (*uses* (count-uses root))
+         (*sizes* (make-hash-table :test 'eq))
+         (*functions* (make-hash-table :test 'eq))
+         (*depth-terms* (find-depth-terms root))
+         (*queue* '())
+         (*depth* nil)
+         (entry (emit-call root 'at))
+         (definitions '()))
+    (loop while *queue*
+          do (push (emit-function (pop *queue*)) definitions))
+    `(lambda (words strings at)
+       ,(tape:validator-declarations 'words 'strings 'at)
+       (labels (,@(nreverse definitions))
+         ,entry))))
