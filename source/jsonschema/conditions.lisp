@@ -25,12 +25,10 @@ dialect, an unresolvable reference, a malformed keyword value."))
 
 (define-condition recursion-limit-exceeded (validation-error)
   ()
-  (:report "The references of the schema recurse without consuming the
-instance.")
-  (:documentation "Signalled when the references of a schema recurse
-more than a fixed number of times without descending into the
-instance."))
+  (:report "The schema recurses without consuming the instance.")
+  (:documentation "Signalled when a validation applies more than a fixed
+number of nested subschemas to one value without descending into it,
+as a schema does whose references form a cycle that consumes nothing."))
 
 (defconstant +recursion-limit+ 1000
-  "How many references may be followed without descending into the
-instance.")
+  "How many subschemas may be nested on one value.")

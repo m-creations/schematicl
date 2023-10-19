@@ -5,13 +5,13 @@
 (defvar *scope* '()
   "The schema resources the evaluation has entered, innermost first.")
 
-(defvar *reference-depth* 0
-  "References followed since the last descent into the instance.")
+(defvar *nesting* 0
+  "Subschemas entered since the last descent into the instance.")
 
 (defun interpret (root value)
   "True when VALUE, a value tree, is valid against the schema node ROOT."
   (let ((*scope* '())
-        (*reference-depth* 0))
+        (*nesting* 0))
     (values (evaluate root value))))
 
 (defun evaluate (node value)
@@ -22,7 +22,10 @@ keys of VALUE."
     (:false (values nil '()))
     (t (let ((*scope* (if (eq (first *scope*) (node-resource node))
                           *scope*
-                          (cons (node-resource node) *scope*))))
+                          (cons (node-resource node) *scope*)))
+             (*nesting* (1+ *nesting*)))
+         (when (> *nesting* +recursion-limit+)
+           (error 'recursion-limit-exceeded))
          (evaluate-keywords node value)))))
 
 (defun type-matches-p (type value)
@@ -75,17 +78,14 @@ keys of VALUE."
                      (dolist (key keys) (mark key)))
                    valid))
                (child (subschema child-value)
-                 (let ((*reference-depth* 0))
+                 (let ((*nesting* 0))
                    (values (evaluate subschema child-value)))))
 
         ;; references
         (dolist (name '("$ref" "$recursiveRef" "$dynamicRef"))
           (let ((reference (kw name)))
             (when reference
-              (let ((*reference-depth* (1+ *reference-depth*)))
-                (when (> *reference-depth* +recursion-limit+)
-                  (error 'recursion-limit-exceeded))
-                (require-that (in-place (reference-destination reference)))))))
+              (require-that (in-place (reference-destination reference))))))
 
         ;; any type
         (let ((types (kw "type")))

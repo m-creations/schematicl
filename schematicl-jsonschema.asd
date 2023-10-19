@@ -36,7 +36,8 @@ code that validates documents on the jaysimd tape."
                (:file "values")
                (:file "patterns")
                (:file "interface")
-               (:file "suite"))
+               (:file "suite")
+               (:file "generated"))
   :perform (test-op (op c)
              (uiop:symbol-call '#:schematicl-jsonschema/test '#:run-tests)))
 
