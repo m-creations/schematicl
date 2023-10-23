@@ -33,5 +33,12 @@ list CONSTANTS."
   (let ((value (read-value words strings index)))
     (and (member value constants :test #'json-equal) t)))
 
+(defun member-present-p (words strings index name)
+  "True when the object at INDEX has a member whose name is the bytes
+NAME."
+  (tape:do-members (member value words index)
+    (when (tape:string-word= strings member name)
+      (return t))))
+
 (defun recursion-limit-exceeded ()
   (error 'recursion-limit-exceeded))

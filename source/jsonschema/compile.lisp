@@ -14,25 +14,23 @@ for references that leave the schema being compiled; the library itself
 opens no network connection. The metaschemas of the supported dialects
 are known without it.")
 
-(defun schema-form (root)
+(defun schema-form (root context)
   "The lambda expression of a compiled validator for the schema node
 ROOT, or NIL when the schema is not compiled."
-  (multiple-value-bind (recursive nodes) (analyse-graph root)
-    (unless (some (lambda (node)
-                    (or (node-keyword node "$dynamicRef")
-                        (node-keyword node "$recursiveRef")))
-                  nodes)
-      (generate-form (normalize root recursive)))))
+  (multiple-value-bind (recursive dynamic) (analyse-graph root context)
+    (let ((term (catch 'not-compilable (normalize root recursive dynamic))))
+      (and (term-p term) (generate-form term)))))
 
 (defun compiled-validator (raw default-dialect resolver &key (variant :fast))
   "A compiled validator for the schema RAW, a value tree."
-  (let* ((root (load-schema raw default-dialect resolver))
-         (form (schema-form root)))
-    (%make-validator
-     (if form
-         (tape:compile-validator form :variant variant)
-         (lambda (words strings index)
-           (fallback root words strings index))))))
+  (multiple-value-bind (root context)
+      (load-schema raw default-dialect resolver)
+    (let ((form (schema-form root context)))
+      (%make-validator
+       (if form
+           (tape:compile-validator form :variant variant)
+           (lambda (words strings index)
+             (fallback root words strings index)))))))
 
 (defun compile-schema (schema &key (default-dialect :draft2020-12)
                                    (resolver *schema-resolver*))

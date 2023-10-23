@@ -13,7 +13,8 @@
 (defstruct (term (:copier nil))
   (id 0 :type fixnum)
   (cases nil)   ; a vector of seven formulas; NIL while a function term waits
-  (node nil))   ; the schema node of a function term
+  (node nil)    ; the schema node of a function term
+  (bindings nil)) ; and the dynamic bindings it is normalised under
 
 (defmethod print-object ((term term) stream)
   (print-unreadable-object (term stream :type t)
@@ -124,9 +125,33 @@ of the formulas of OPERANDS for that type."
             do (visit value)))
     references))
 
-(defun analyse-graph (root)
+(defun dynamic-candidates (context reference)
+  "The nodes that the dynamic reference REFERENCE can lead to besides
+its static target: every declaration of its anchor in a resource that
+CONTEXT knows."
+  (let ((keyword (reference-keyword reference))
+        (candidates '()))
+    (cond ((string= keyword "$dynamicRef")
+           (let ((anchor (nth-value 1 (split-fragment
+                                       (reference-uri reference)))))
+             (maphash (lambda (uri resource)
+                        (declare (ignore uri))
+                        (loop for (name . node) in (node-dynamic-anchors resource)
+                              do (when (equal name anchor)
+                                   (pushnew node candidates))))
+                      (context-resources context))))
+          ((string= keyword "$recursiveRef")
+           (maphash (lambda (uri resource)
+                      (declare (ignore uri))
+                      (when (node-recursive-anchor resource)
+                        (pushnew resource candidates)))
+                    (context-resources context))))
+    candidates))
+
+(defun analyse-graph (root context)
   "A table of the reference targets reachable from ROOT that lie on a
-cycle, and the list of all reachable nodes, as two values."
+cycle, and true when a dynamic reference is reachable, as two values.
+A dynamic reference counts as an edge to every node it can lead to."
   (let ((index (make-hash-table :test 'eq))
         (low (make-hash-table :test 'eq))
         (on-stack (make-hash-table :test 'eq))
@@ -142,7 +167,10 @@ cycle, and the list of all reachable nodes, as two values."
                (incf counter)
                (push node stack)
                (push node nodes)
-               (dolist (next (node-successors node))
+               (dolist (next (append (node-successors node)
+                                     (loop for reference in (node-references node)
+                                           append (dynamic-candidates
+                                                   context reference))))
                  (cond ((eq next node) (setf (gethash node cyclic) t))
                        ((not (gethash next index))
                         (visit next)
@@ -160,12 +188,16 @@ cycle, and the list of all reachable nodes, as two values."
                      (dolist (member component)
                        (setf (gethash member cyclic) t)))))))
       (visit root))
-    (dolist (node nodes)
-      (dolist (reference (node-references node))
-        (let ((target (reference-target reference)))
-          (when (gethash target cyclic)
-            (setf (gethash target recursive) t)))))
-    (values recursive nodes)))
+    (let ((dynamic nil))
+      (dolist (node nodes)
+        (dolist (reference (node-references node))
+          (unless (string= (reference-keyword reference) "$ref")
+            (setf dynamic t))
+          (dolist (target (cons (reference-target reference)
+                                (dynamic-candidates context reference)))
+            (when (gethash target cyclic)
+              (setf (gethash target recursive) t)))))
+      (values recursive dynamic))))
 
 (defparameter *embed-limit* 40
   "A reference target whose formulas are larger than this becomes a
@@ -173,25 +205,67 @@ function term instead of being expanded at each reference.")
 
 (defstruct (normalizer (:copier nil))
   recursive                                     ; node -> true
-  (cases (make-hash-table :test 'eq))           ; node -> cases
-  (function-terms (make-hash-table :test 'eq))  ; node -> term
+  dynamic                                       ; true: bindings are tracked
+  (bindings (make-hash-table :test 'equal))     ; bindings -> the one copy
+  (cases (make-hash-table :test 'eq))           ; bindings -> node -> cases
+  (function-terms (make-hash-table :test 'eq))  ; bindings -> node -> term
   (interned (make-hash-table :test 'equal))     ; key -> term
   (pending '())
   (count 0))
 
 (defvar *normalizer*)
 
+(defvar *bindings* '()
+  "The dynamic bindings under which a node is being normalised.")
+
+(defparameter *bindings-limit* 64
+  "A schema with more distinct sets of dynamic bindings than this is
+not compiled.")
+
+(defun enter-resource (node)
+  "The bindings in force inside NODE: *BINDINGS* extended by what the
+resource of NODE declares and nothing has bound before."
+  (if (not (normalizer-dynamic *normalizer*))
+      '()
+      (let ((resource (node-resource node))
+            (bindings *bindings*))
+        (flet ((bind (name target)
+                 (unless (assoc name bindings :test #'equal)
+                   (setf bindings
+                         (sort (cons (cons name target) (copy-list bindings))
+                               #'string< :key (lambda (binding)
+                                                (princ-to-string
+                                                 (car binding))))))))
+          (when (node-recursive-anchor resource)
+            (bind :recursive resource))
+          (loop for (name . target) in (node-dynamic-anchors resource)
+                do (bind name target)))
+        (let ((table (normalizer-bindings *normalizer*)))
+          (or (gethash bindings table)
+              (progn
+                (when (>= (hash-table-count table) *bindings-limit*)
+                  (throw 'not-compilable :bindings))
+                (setf (gethash bindings table) bindings)))))))
+
+(defun memo-table (tables bindings)
+  (or (gethash bindings tables)
+      (setf (gethash bindings tables) (make-hash-table :test 'eq))))
+
 (defun next-term-id ()
   (incf (normalizer-count *normalizer*)))
 
 (defun function-term (node)
-  "The function term of NODE. Its formulas are filled in later, when the
-node may refer to itself."
-  (or (gethash node (normalizer-function-terms *normalizer*))
-      (let ((term (make-term :id (next-term-id) :node node)))
-        (setf (gethash node (normalizer-function-terms *normalizer*)) term)
-        (push term (normalizer-pending *normalizer*))
-        term)))
+  "The function term of NODE under the bindings in force. Its formulas
+are filled in later, when the node may refer to itself."
+  (let* ((bindings (enter-resource node))
+         (table (memo-table (normalizer-function-terms *normalizer*)
+                            bindings)))
+    (or (gethash node table)
+        (let ((term (make-term :id (next-term-id) :node node
+                               :bindings *bindings*)))
+          (setf (gethash node table) term)
+          (push term (normalizer-pending *normalizer*))
+          term))))
 
 (defun formula-key (formula)
   (cond ((term-p formula) (list :term (term-id formula)))
@@ -225,17 +299,15 @@ node may refer to itself."
       (intern-cases (node-cases node))))
 
 (defun node-cases (node)
-  "The seven formulas of NODE."
-  (let ((table (normalizer-cases *normalizer*)))
+  "The seven formulas of NODE under the bindings in force."
+  (let* ((*bindings* (enter-resource node))
+         (table (memo-table (normalizer-cases *normalizer*) *bindings*)))
     (or (gethash node table)
         (setf (gethash node table)
               (case (node-raw node)
                 (:true (all-cases :pass))
                 (:false (all-cases :fail))
-                (t (if (or (node-keyword node "unevaluatedItems")
-                           (node-keyword node "unevaluatedProperties"))
-                       (all-cases (check :fallback node))
-                       (keyword-cases node))))))))
+                (t (keyword-cases node)))))))
 
 (defun formula-size (formula)
   (cond ((consp formula)
@@ -297,6 +369,124 @@ node may refer to itself."
       (setf (aref cases +case-object+) (check* :value-enum (reverse objects))))
     cases))
 
+(defun static-destination (reference)
+  "The node that REFERENCE leads to under the bindings in force."
+  (let ((target (reference-target reference))
+        (keyword (reference-keyword reference)))
+    (cond ((string= keyword "$dynamicRef")
+           (let ((anchor (nth-value 1 (split-fragment
+                                       (reference-uri reference)))))
+             (or (and anchor
+                      (equal anchor (node-dynamic-anchor target))
+                      (cdr (assoc anchor *bindings* :test #'equal)))
+                 target)))
+          ((string= keyword "$recursiveRef")
+           (or (and (node-recursive-anchor target)
+                    (cdr (assoc :recursive *bindings*)))
+               target))
+          (t target))))
+
+(defvar *evaluation-path* '()
+  "The nodes whose evaluation expression is being assembled.")
+
+(defun e-any (expressions)
+  (let ((open (remove :none expressions)))
+    (cond ((member :all open) :all)
+          ((null open) :none)
+          (t (cons :any (loop for expression in open
+                              append (if (eq (first expression) :any)
+                                         (rest expression)
+                                         (list expression))))))))
+
+(defun e-when (formula expression)
+  (cond ((or (eq formula :fail) (eq expression :none)) :none)
+        ((eq formula :pass) expression)
+        (t (list :when formula expression))))
+
+(defun e-if (formula then else)
+  (cond ((eq formula :pass) then)
+        ((eq formula :fail) else)
+        ((and (eq then :none) (eq else :none)) :none)
+        (t (list :if formula then else))))
+
+(defun evaluation (node type own)
+  "What the schema NODE, when valid, has evaluated of a value of the
+case TYPE, an object or an array. With OWN the UNEVALUATED keyword of
+NODE itself is left out: the expression is for that keyword."
+  (cond ((not (json-object-p (node-raw node))) :none)
+        ((member node *evaluation-path*) (throw 'not-compilable :cycle))
+        (t
+         (let ((*evaluation-path* (cons node *evaluation-path*))
+               (*bindings* (enter-resource node))
+               (latest (dialect-at-least-p (node-dialect node) :draft2020-12))
+               (parts '()))
+           (flet ((kw (name) (node-keyword node name))
+                  (sub (schema) (evaluation schema type nil))
+                  (formula (schema) (aref (node-cases schema) type)))
+             (if (= type +case-object+)
+                 (progn
+                   (when (or (kw "additionalProperties")
+                             (and (not own) (kw "unevaluatedProperties")))
+                     (push :all parts))
+                   (when (kw "properties")
+                     (push (cons :names (mapcar #'car (kw "properties")))
+                           parts))
+                   (when (kw "patternProperties")
+                     (push (cons :patterns
+                                 (mapcar #'car (kw "patternProperties")))
+                           parts))
+                   (loop for (name . dependency) in (kw "dependencies")
+                         do (when (node-p dependency)
+                              (let ((expression (sub dependency)))
+                                (unless (eq expression :none)
+                                  (push (list :present name expression)
+                                        parts)))))
+                   (loop for (name . schema) in (kw "dependentSchemas")
+                         do (let ((expression (sub schema)))
+                              (unless (eq expression :none)
+                                (push (list :present name expression)
+                                      parts)))))
+                 (let ((items (kw "items")))
+                   (when (and (not own) (kw "unevaluatedItems"))
+                     (push :all parts))
+                   (cond (latest
+                          (when items (push :all parts))
+                          (when (kw "prefixItems")
+                            (push (list :prefix (length (kw "prefixItems")))
+                                  parts))
+                          (when (kw "contains")
+                            (push (list :contains (node-term (kw "contains")))
+                                  parts)))
+                         ((and (consp items) (eq (first items) :list))
+                          (when (kw "additionalItems") (push :all parts))
+                          (push (list :prefix (length (rest items))) parts))
+                         (items (push :all parts)))))
+             (dolist (name '("$ref" "$recursiveRef" "$dynamicRef"))
+               (let ((reference (kw name)))
+                 (when reference
+                   (push (sub (static-destination reference)) parts))))
+             (dolist (schema (kw "allOf"))
+               (push (sub schema) parts))
+             (dolist (name '("anyOf" "oneOf"))
+               (dolist (schema (kw name))
+                 (push (e-when (formula schema) (sub schema)) parts)))
+             (let ((condition (kw "if")))
+               (when condition
+                 (flet ((branch (name)
+                          (let ((schema (kw name)))
+                            (if schema (sub schema) :none))))
+                   (push (e-if (formula condition)
+                               (e-any (list (sub condition) (branch "then")))
+                               (branch "else"))
+                         parts)))))
+           (e-any (reverse parts))))))
+
+(defun object-evaluation (node &key own)
+  (evaluation node +case-object+ own))
+
+(defun array-evaluation (node &key own)
+  (evaluation node +case-array+ own))
+
 (defun keyword-cases (node)
   (let ((cases (all-cases :pass))
         (latest (dialect-at-least-p (node-dialect node) :draft2020-12)))
@@ -309,9 +499,10 @@ node may refer to itself."
                      (f-and (aref cases type) (list :and check)))))
 
       ;; references
-      (let ((reference (kw "$ref")))
-        (when reference
-          (conjoin (reference-cases (reference-target reference)))))
+      (dolist (name '("$ref" "$recursiveRef" "$dynamicRef"))
+        (let ((reference (kw name)))
+          (when reference
+            (conjoin (reference-cases (static-destination reference))))))
 
       ;; any type
       (let ((types (kw "type")))
@@ -437,14 +628,33 @@ node may refer to itself."
                      (if schema (node-cases schema) (all-cases :pass)))))
             (conjoin (map 'vector #'f-if (node-cases condition)
                           (branch "then") (branch "else"))))))
+
+      ;; what nothing else has evaluated
+      (let ((schema (kw "unevaluatedItems")))
+        (when schema
+          (let ((evaluated (array-evaluation node :own t))
+                (term (node-term schema)))
+            (unless (or (eq evaluated :all) (term-pass-p term))
+              (add +case-array+ :unevaluated-items evaluated term)))))
+      (let ((schema (kw "unevaluatedProperties")))
+        (when schema
+          (let ((evaluated (object-evaluation node :own t))
+                (term (node-term schema)))
+            (unless (or (eq evaluated :all) (term-pass-p term))
+              (add +case-object+ :unevaluated-properties evaluated term)))))
       cases)))
 
-(defun normalize (root recursive)
+(defun normalize (root recursive dynamic)
   "The term of the schema node ROOT. RECURSIVE is the table of the
-recursive reference targets of its graph."
-  (let* ((*normalizer* (make-normalizer :recursive recursive))
+recursive reference targets of its graph, DYNAMIC is true when the
+graph has a dynamic reference. Throws to NOT-COMPILABLE when the schema
+is outside what the normal form expresses."
+  (let* ((*normalizer* (make-normalizer :recursive recursive
+                                        :dynamic dynamic))
+         (*bindings* '())
          (term (function-term root)))
     (loop while (normalizer-pending *normalizer*)
-          do (let ((pending (pop (normalizer-pending *normalizer*))))
+          do (let* ((pending (pop (normalizer-pending *normalizer*)))
+                    (*bindings* (term-bindings pending)))
                (setf (term-cases pending) (node-cases (term-node pending)))))
     term))

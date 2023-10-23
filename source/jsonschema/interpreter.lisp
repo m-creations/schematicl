@@ -244,10 +244,13 @@ keys of VALUE."
               (unless (member i evaluated)
                 (require-that (child schema (aref value i)))
                 (mark i)))))
-        (let ((schema (kw "unevaluatedProperties")))
+        (let ((schema (kw "unevaluatedProperties"))
+              ;; the keys before this keyword adds its own: a second
+              ;; member of the same name is as unevaluated as the first
+              (before evaluated))
           (when (and schema (json-object-p value))
             (loop for (name . member) in (json-object-members value)
-                  do (unless (member name evaluated :test #'equal)
+                  do (unless (member name before :test #'equal)
                        (require-that (child schema member))
                        (mark name)))))
 

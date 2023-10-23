@@ -114,6 +114,12 @@
     ;; stand for a missing one
     (is (check "{\"required\":[\"a\"]}" "{\"a\":1,\"a\":2}"))
     (is (not (check "{\"required\":[\"a\",\"b\"]}" "{\"a\":1,\"a\":2}")))
+    ;; found by the generated tests: the first occurrence must not make
+    ;; the second one count as evaluated
+    (is (not (check "{\"unevaluatedProperties\":{\"type\":\"number\"}}"
+                    "{\"a\":3,\"a\":{\"c\":2}}")))
+    (is (check "{\"properties\":{\"a\":true},\"unevaluatedProperties\":false}"
+               "{\"a\":3,\"a\":{\"c\":2}}"))
     ;; equality looks at the first occurrence
     (is (check "{\"const\":{\"a\":1}}" "{\"a\":1,\"a\":2}"))
     (is (not (check "{\"const\":{\"a\":2}}" "{\"a\":1,\"a\":2}")))))

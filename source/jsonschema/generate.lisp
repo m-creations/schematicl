@@ -71,7 +71,19 @@ definition."
                      ((:or :one-of :not :if) (mapc #'visit (rest check)))
                      (:members
                       (loop for (nil . dependent) in (fifth check)
-                            do (visit dependent))))))))
+                            do (visit dependent)))
+                     ((:unevaluated-properties :unevaluated-items)
+                      (visit-expression (second check)))))))
+             (visit-expression (expression)
+               (when (consp expression)
+                 (case (first expression)
+                   (:any (mapc #'visit-expression (rest expression)))
+                   (:when (visit (second expression))
+                    (visit-expression (third expression)))
+                   (:if (visit (second expression))
+                    (visit-expression (third expression))
+                    (visit-expression (fourth expression)))
+                   (:present (visit-expression (third expression)))))))
       (visit formula))
     calls))
 
@@ -214,7 +226,9 @@ satisfies TERM."
     ((:pattern :unique :value-enum) 3)
     ((:or :one-of :not :if) 4)
     (:call 5)
-    (t 6)))
+    (:fallback 6)
+    ;; the unevaluated keywords presuppose that all else has passed
+    (t 7)))
 
 (defun emit-formula (formula type env)
   "A form that is true when the value described by ENV, of the case
@@ -357,6 +371,7 @@ TYPE, satisfies FORMULA."
       (:min-items `(>= (tape:child-count words ,at) ,(second check)))
       (:max-items `(<= (tape:child-count words ,at) ,(second check)))
       (:unique `(unique-items-p words strings ,at))
+      (:unevaluated-items (emit-unevaluated check env))
       (:items
        (destructuring-bind (positional rest) (rest check)
          (let ((block (gensym "ITEMS")) (element (gensym "ELEMENT"))
@@ -522,7 +537,80 @@ TYPE, satisfies FORMULA."
     (ecase (first check)
       (:min-properties `(>= (tape:child-count words ,at) ,(second check)))
       (:max-properties `(<= (tape:child-count words ,at) ,(second check)))
+      (:unevaluated-properties (emit-unevaluated check env))
       (:members (emit-members check env)))))
+
+(defvar *flags*)   ; the flag variables of the check being emitted
+
+(defun flag-form (formula type env)
+  "A form that is true when FORMULA holds for the value of ENV, and
+that evaluates the formula at most once."
+  (let ((flag (gensym "FLAG")))
+    (push flag *flags*)
+    `(= 1 (if (zerop ,flag)
+              (setf ,flag (if ,(emit-formula formula type env) 1 2))
+              ,flag))))
+
+(defun emit-evaluated (expression type env name position element)
+  "A form that is true when EXPRESSION covers the member whose name
+word is in the variable NAME, or the element at the index ELEMENT with
+the ordinal POSITION."
+  (flet ((sub (expression)
+           (emit-evaluated expression type env name position element)))
+    (case expression
+      (:all t)
+      (:none nil)
+      (t (ecase (first expression)
+           (:any `(or ,@(mapcar #'sub (rest expression))))
+           (:names (tape:name-case-form 'strings name
+                                        (list (cons (rest expression) '(t)))
+                                        '(nil)))
+           (:patterns
+            (let ((start (gensym "START")) (end (gensym "END")))
+              `(multiple-value-bind (,start ,end)
+                   (tape:string-range strings ,name)
+                 (or ,@(loop for pattern in (rest expression)
+                             collect `(pattern-matches-p
+                                       ,(pattern-scanner pattern)
+                                       strings ,start ,end))))))
+           (:prefix `(< ,position ,(second expression)))
+           (:contains (apply-term (second expression) element))
+           (:when `(and ,(flag-form (second expression) type env)
+                        ,(sub (third expression))))
+           (:if `(if ,(flag-form (second expression) type env)
+                     ,(sub (third expression))
+                     ,(sub (fourth expression))))
+           (:present
+            `(and (member-present-p words strings ,(env-at env)
+                                    ,(tape:utf-8-octets (second expression)))
+                  ,(sub (third expression)))))))))
+
+(defun emit-unevaluated (check env)
+  (destructuring-bind (keyword expression term) check
+    (let* ((*flags* '())
+           (block (gensym "UNEVALUATED"))
+           (name (gensym "NAME"))
+           (value (gensym "VALUE"))
+           (position (gensym "POSITION"))
+           (object (eq keyword :unevaluated-properties))
+           (covered (emit-evaluated expression
+                                    (if object +case-object+ +case-array+)
+                                    env name position value))
+           (body `(unless (or ,covered ,(apply-term term value))
+                    (return-from ,block nil))))
+      `(block ,block
+         (let (,@(loop for flag in *flags* collect `(,flag 0))
+               (,position 0))
+           (declare (type (integer 0 2) ,@*flags*)
+                    (type tape:index ,position)
+                    (ignorable ,position))
+           ,(if object
+                `(tape:do-members (,name ,value words ,(env-at env))
+                   ,body)
+                `(tape:do-elements (,value words ,(env-at env))
+                   ,body
+                   (incf ,position)))
+           t)))))
 
 (defun emit-function (term)
   (let* ((depth (and (gethash term *depth-terms*) (gensym "DEPTH")))

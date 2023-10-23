@@ -152,4 +152,5 @@ with OPTIONAL those of its optional subdirectory. Returns a TALLY."
              (report-tally (format nil "  optional") optional)
              (is (plusp (tally-run required)))
              (is (null (tally-not-runnable required)))
+             (is (null (tally-fallbacks required)))
              (is (= (tally-run required) (tally-passed required))))))
