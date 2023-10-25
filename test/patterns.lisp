@@ -70,3 +70,70 @@
     (let ((pattern (tape:parse-simple-pattern source)))
       (is (or (null pattern)
               (null (tape:simple-pattern-form pattern 'strings 'start 'end)))))))
+
+(defparameter *engine-patterns*
+  '("^[ \\r\\n\\t\\S]+$"
+    "^([0-9]([0-9]([0-9][1-9]|[1-9]0)|[1-9]00)|[1-9]000)(-(0[1-9]|1[0-2])(-(0[1-9]|[1-2][0-9]|3[0-1])(T([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\\.[0-9]+)?(Z|(\\+|-)((0[0-9]|1[0-3]):[0-5][0-9]|14:00)))?)?)?$"
+    "^\\S*$"
+    "^([0-9]([0-9]([0-9][1-9]|[1-9]0)|[1-9]00)|[1-9]000)(-(0[1-9]|1[0-2])(-(0[1-9]|[1-2][0-9]|3[0-1]))?)?$"
+    "^([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\\.[0-9]+)?$"
+    "^[^\\s]+(\\s[^\\s]+)*$"
+    "^(\\s*([0-9a-zA-Z\\+/=]){4}\\s*)+$"
+    "^urn:oid:[0-2](\\.(0|[1-9][0-9]*))+$"
+    "^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?$"
+    "f.o" "f.*o" "^.*bar$" "^[^#]*#?$" "^(a|b)c?$" "a.b" "(a|b)c" "^a*b+c$"
+    "^\\s+x" "[\\s,]+" "a\\sb"))
+
+(defparameter *engine-refused*
+  '("^true|false$" "^[0]|([1-9][0-9]*)$" "a$" "a*?" "\\bfoo" "(?=a)b"
+    "^\\p{Letter}+$" "\\u0041" "[^\\S]" "[a-z\\S]"))
+
+(defun engine-subjects ()
+  (append (pattern-subjects)
+          (list "2015-02-07T13:28:17-05:00" "2015-02-07" "2015" "2015-13-01"
+                "1974-12-25T14:35:45Z" "13:28:17" "13:28:17.239" "25:00:00"
+                "a b" "a  b" " a" "a " "official" "http://hl7.org/fhir"
+                "urn:oid:1.2.36.146.595.217.0.1" "urn:oid:3.1"
+                "urn:uuid:c757873d-ec9a-4326-a141-556f43239520"
+                "urn:uuid:C757873D-ec9a-4326-a141-556f43239520"
+                "QUJD" "QUJD REVG" "QUJ" "-12.5e3" "007" "0.5" "f.o" "foo" "fo"
+                "fxxo" "bar" "xbar" "a#" "a#b" "ac" "bc" "cc" "aabbc" "abc"
+                (format nil "a~cb" (code-char #xA0))
+                (format nil "a~cb" (code-char #x2028))
+                (format nil "a~cb" #\Tab) (format nil "a~cb" (code-char 11))
+                (format nil "  x") (format nil "~c~cx" (code-char #xA0) #\Tab)
+                (format nil "f~co" #\Return) (format nil "f~co" #\Newline)
+                "a,b" "日本 語")))
+
+(deftest test-byte-engine-patterns ()
+  (let ((compared 0) (matched 0))
+    (dolist (source *engine-patterns*)
+      (let ((form (tape::byte-engine-form source 'strings 'start 'end))
+            (scanner (jsonschema::ecmascript-scanner source)))
+        (is form "the byte engine refuses ~a" source)
+        (when form
+          (let ((test (tape:compile-validator
+                       `(lambda (strings start end)
+                          (declare (type tape:octets strings)
+                                   (type tape:offset start end))
+                          ,form))))
+            (dolist (subject (engine-subjects))
+              (let* ((octets (tape:utf-8-octets subject))
+                     (padded (concatenate 'tape:octets (tape:utf-8-octets "za")
+                                          octets (tape:utf-8-octets "az")))
+                     (expected (and (cl-ppcre:scan scanner subject) t)))
+                (incf compared)
+                (when expected (incf matched))
+                (is (eq expected (funcall test octets 0 (length octets)))
+                    "~a on ~s" source subject)
+                (is (eq expected
+                        (funcall test padded 2 (+ 2 (length octets))))
+                    "~a on ~s inside a buffer" source subject)))))))
+    (is (> compared 7000))
+    (is (> matched 500))))
+
+(deftest test-byte-engine-refusals ()
+  (dolist (source *engine-refused*)
+    (is (null (tape::byte-engine-form source 'strings 'start 'end))
+        "the byte engine takes ~a" source)))

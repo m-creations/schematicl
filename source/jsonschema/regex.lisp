@@ -86,9 +86,34 @@ meaning in cl-ppcre differs from ECMA-262."
            (cons :inverted-char-class *space-items*))
           ((and (consp tree)
                 (member (first tree) '(:char-class :inverted-char-class)))
-           (cons (first tree) (mapcan (lambda (item)
-                                        (copy-list (class-items item)))
-                                      (rest tree))))
+           (let* ((negated-sets
+                    (loop for item in (rest tree)
+                          for set = (case item
+                                      (:non-digit-class *digit-items*)
+                                      (:non-word-char-class *word-items*)
+                                      (:non-whitespace-char-class *space-items*))
+                          when set collect set))
+                  (members (mapcan (lambda (item)
+                                     (copy-list (class-items item)))
+                                   (remove-if (lambda (item)
+                                                (member item
+                                                        '(:non-digit-class
+                                                          :non-word-char-class
+                                                          :non-whitespace-char-class)))
+                                              (rest tree)))))
+             (if (null negated-sets)
+                 (cons (first tree) members)
+                 (let ((positive
+                         `(:alternation
+                           ,@(and members (list (cons :char-class members)))
+                           ,@(loop for set in negated-sets
+                                   collect (cons :inverted-char-class set)))))
+                   (if (eq (first tree) :char-class)
+                       positive
+                       `(:sequence
+                         (:negative-lookahead ,positive)
+                         (:char-class (:range ,(code-char 0)
+                                              ,(code-char #x10FFFF)))))))))
           ((consp tree) (mapcar #'translate-regex-tree tree))
           (t tree))))
 

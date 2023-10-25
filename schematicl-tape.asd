@@ -6,7 +6,7 @@ jaysimd tape: typed access, name matching, exact numbers."
   :author "m-creations GmbH"
   :licence "AGPL-3.0-or-later"
   :version "0.1.0"
-  :depends-on ("jaysimd")
+  :depends-on ("jaysimd" "tyrannosaurus-regex")
   :pathname "source/tape"
   :serial t
   :components ((:file "package")

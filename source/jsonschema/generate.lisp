@@ -13,6 +13,10 @@ function instead of being expanded at each use.")
 (defvar *queue*)         ; function terms whose definition is still to emit
 (defvar *depth-terms*)   ; term -> true when its function takes a depth
 (defvar *depth* nil)     ; the depth variable in scope, or NIL
+(defvar *cells* nil)     ; true while the code of several units is emitted
+(defvar *cell-index*)    ; several units: term -> its index in the vector
+(defvar *unit-of*)       ; several units: term -> the number of its unit
+(defvar *unit* nil)      ; several units: the number of the unit emitted
 
 (defun map-terms (function tree)
   "Call FUNCTION on every term in the formula TREE."
@@ -115,9 +119,16 @@ on the same value."
     result))
 
 (defun emit-call (term at)
-  `(,(term-name term) ,at
-    ,@(when (gethash term *depth-terms*)
-        (list (if *depth* `(1+ ,*depth*) 0)))))
+  (let ((depth (when (gethash term *depth-terms*)
+                 (list (if *depth* `(1+ ,*depth*) 0)))))
+    (cond ((null *cells*)
+           ;; one unit: the functions close over the tape
+           `(,(term-name term) ,at ,@depth))
+          ((eql (gethash term *unit-of*) *unit*)
+           `(,(term-name term) words strings ,at ,@depth))
+          (t
+           `(funcall (the function (svref cells ,(gethash term *cell-index*)))
+                     words strings ,at ,@depth)))))
 
 (defstruct (env (:copier nil))
   at      ; variable: the index of the value
@@ -243,17 +254,19 @@ TYPE, satisfies FORMULA."
 (defun emit-check (check type env)
   (flet ((sub (formula) (emit-formula formula type env)))
     (case (first check)
-      (:or (let ((forms (mapcar #'sub (rest check))))
-             (if (member t forms)
-                 t
-                 `(or ,@(remove nil forms)))))
+      (:or (or (and (= type +case-object+) (emit-discriminated check env))
+               (let ((forms (mapcar #'sub (rest check))))
+                 (if (member t forms)
+                     t
+                     `(or ,@(remove nil forms))))))
       (:one-of
-       (let ((count (gensym "COUNT")))
-         `(let ((,count 0))
-            (declare (type fixnum ,count))
-            ,@(loop for formula in (rest check)
-                    collect `(when ,(sub formula) (incf ,count)))
-            (= ,count 1))))
+       (or (and (= type +case-object+) (emit-discriminated check env))
+           (let ((count (gensym "COUNT")))
+             `(let ((,count 0))
+                (declare (type fixnum ,count))
+                ,@(loop for formula in (rest check)
+                        collect `(when ,(sub formula) (incf ,count)))
+                (= ,count 1)))))
       (:not `(not ,(sub (second check))))
       (:if `(if ,(sub (second check))
                 ,(sub (third check))
@@ -267,6 +280,88 @@ TYPE, satisfies FORMULA."
            (#.+case-string+ (emit-string-check check env))
            (#.+case-array+ (emit-array-check check env))
            (#.+case-object+ (emit-object-check check env)))))))
+
+(defun term-constant-string (term)
+  "The string that TERM demands its value to equal, or NIL."
+  (let ((cases (term-cases term)))
+    (and cases
+         (loop for formula across cases
+               for type from 0
+               always (or (= type +case-string+) (eq formula :fail)))
+         (let ((formula (aref cases +case-string+)))
+           (and (consp formula)
+                (null (cddr formula))
+                (eq (first (second formula)) :string-enum)
+                (null (cddr (second formula)))
+                (second (second formula)))))))
+
+(defun formula-discriminators (formula)
+  "An association list from member name to string for the members that
+the object formula FORMULA requires to have one constant string value."
+  ;; a definition may refer to another, or to itself: follow a few
+  (loop repeat 4
+        while (and (consp formula)
+                   (null (cddr formula))
+                   (eq (first (second formula)) :call)
+                   (term-cases (second (second formula))))
+        do (setf formula (aref (term-cases (second (second formula)))
+                               +case-object+)))
+  (let ((members (and (consp formula)
+                      (find :members (rest formula) :key #'first))))
+    (when members
+      (destructuring-bind (origins required &rest others) (rest members)
+        (declare (ignore others))
+        (loop for name in required
+              for constant = (loop for (properties) in origins
+                                   for property = (assoc name properties
+                                                         :test #'string=)
+                                   for value = (and property
+                                                    (term-constant-string
+                                                     (cdr property)))
+                                   when value return value)
+              when constant collect (cons name constant))))))
+
+(defun emit-discriminated (check env)
+  "The form for the :OR or :ONE-OF check CHECK of the object case as a
+dispatch on one member, or NIL when its branches are not told apart by
+one."
+  (let* ((branches (rest check))
+         (tables (mapcar #'formula-discriminators branches))
+         (name (and (rest branches)
+                    (loop for (candidate) in (first tables)
+                          when (let ((constants
+                                       (loop for table in tables
+                                             collect (cdr (assoc candidate table
+                                                                 :test #'string=)))))
+                                 (and (notany #'null constants)
+                                      (= (length constants)
+                                         (length (remove-duplicates
+                                                  constants :test #'string=)))))
+                            return candidate))))
+    (when name
+      (let ((at (env-at env))
+            (member (gensym "MEMBER")) (value (gensym "VALUE"))
+            (found (gensym "FOUND")) (word (gensym "WORD"))
+            (search (gensym "SEARCH")))
+        `(let ((,found (block ,search
+                         (tape:do-members (,member ,value words ,at)
+                           (when ,(tape:name=-form 'strings member name)
+                             (return-from ,search ,value)))
+                         0)))
+           (declare (type tape:index ,found))
+           ;; index 0 holds the root word and is never a member's value
+           (and (/= ,found 0)
+                (let ((,word (tape:word words ,found)))
+                  (declare (type tape:word ,word))
+                  ,(tape:name-case-form
+                    'strings word
+                    (loop for branch in branches
+                          for table in tables
+                          collect (list (list (cdr (assoc name table
+                                                          :test #'string=)))
+                                        (emit-formula branch +case-object+
+                                                      env)))
+                    '(nil)))))))))
 
 (defun mode-range (mode)
   (ecase mode
@@ -354,12 +449,10 @@ TYPE, satisfies FORMULA."
                    (<= (tape:count-code-points strings ,start ,end)
                        ,maximum)))))
       (:pattern
-       (let ((simple (tape:parse-simple-pattern
-                      (pattern-source (second check)))))
-         (or (and simple
-                  (tape:simple-pattern-form simple 'strings start end))
-             `(pattern-matches-p ,(pattern-scanner (second check))
-                                 strings ,start ,end))))
+       (or (tape:pattern-form (pattern-source (second check))
+                              'strings start end)
+           `(pattern-matches-p ,(pattern-scanner (second check))
+                               strings ,start ,end)))
       (:string-enum
        (tape:name-case-form 'strings (env-word env)
                             (list (cons (rest check) '(t)))
@@ -413,6 +506,12 @@ TYPE, satisfies FORMULA."
                          `(when (>= ,count ,minimum)
                             (return-from ,block t)))))
                 (>= ,count ,minimum)))))))))
+
+(defun name-pattern-form (pattern start end)
+  "A form that is true when the bytes of a member name between START and
+END match PATTERN."
+  (or (tape:pattern-form (pattern-source pattern) 'strings start end)
+      `(pattern-matches-p ,(pattern-scanner pattern) strings ,start ,end)))
 
 (defun member-terms (name origins)
   "The terms that apply to the value of the member NAME."
@@ -486,9 +585,8 @@ TYPE, satisfies FORMULA."
                        (let (,@(loop for (pattern nil match) in matchers
                                      collect
                                      `(,match
-                                       (pattern-matches-p
-                                        ,(pattern-scanner pattern)
-                                        strings ,name-start ,name-end))))
+                                       ,(name-pattern-form pattern name-start
+                                                           name-end))))
                          ,@(loop for (nil term match) in matchers
                                  append (must `(or (not ,match)
                                                    ,(apply-term term value))))
@@ -570,9 +668,8 @@ the ordinal POSITION."
               `(multiple-value-bind (,start ,end)
                    (tape:string-range strings ,name)
                  (or ,@(loop for pattern in (rest expression)
-                             collect `(pattern-matches-p
-                                       ,(pattern-scanner pattern)
-                                       strings ,start ,end))))))
+                             collect (name-pattern-form pattern start
+                                                        end))))))
            (:prefix `(< ,position ,(second expression)))
            (:contains (apply-term (second expression) element))
            (:when `(and ,(flag-form (second expression) type env)
@@ -612,26 +709,32 @@ the ordinal POSITION."
                    (incf ,position)))
            t)))))
 
+(defparameter *unit-limit* 8000
+  "The number of atoms up to which the code of a schema is compiled as
+one form, and the size of one unit beyond that.")
+
+(defparameter *eager-limit* 60000
+  "A schema whose code has more atoms than this compiles its units on
+first use.")
+
 (defun emit-function (term)
   (let* ((depth (and (gethash term *depth-terms*) (gensym "DEPTH")))
          (*depth* depth))
-    `(,(term-name term) (at ,@(and depth (list depth)))
-      (declare (type tape:index at) (ignorable at)
+    `(,(term-name term) (,@(and *cells* '(words strings)) at
+                         ,@(and depth (list depth)))
+      (declare ,@(if *cells*
+                     (rest (tape:validator-declarations 'words 'strings 'at))
+                     '((type tape:index at) (ignorable at)))
                ,@(and depth `((type fixnum ,depth))))
       ,@(and depth
              `((when (> ,depth ,+recursion-limit+)
                  (recursion-limit-exceeded))))
       ,(emit-dispatch (term-cases term) 'at))))
 
-(defun generate-form (root)
-  "The lambda expression of a validator for the term ROOT."
-  (let* ((*root* root)
-         (*uses* (count-uses root))
-         (*sizes* (make-hash-table :test 'eq))
-         (*functions* (make-hash-table :test 'eq))
-         (*depth-terms* (find-depth-terms root))
-         (*queue* '())
-         (*depth* nil)
+(defun single-form (root)
+  "The lambda expression of a validator for ROOT as one unit."
+  (let* ((*queue* '())
+         (*cells* nil)
          (entry (emit-call root 'at))
          (definitions '()))
     (loop while *queue*
@@ -640,3 +743,156 @@ the ordinal POSITION."
        ,(tape:validator-declarations 'words 'strings 'at)
        (labels (,@(nreverse definitions))
          ,entry))))
+
+(defun function-callees (term)
+  "The function terms that the code of the function term TERM calls."
+  (let ((callees '()))
+    (labels ((visit (tree)
+               (map-terms (lambda (child)
+                            (if (function-term-p child)
+                                (pushnew child callees)
+                                (visit (coerce (term-cases child) 'list))))
+                          tree)))
+      (visit (coerce (term-cases term) 'list)))
+    callees))
+
+(defun ordered-functions (root)
+  "The function terms reachable from ROOT, callees before callers and
+the members of a cycle together."
+  (let ((index (make-hash-table :test 'eq))
+        (low (make-hash-table :test 'eq))
+        (on-stack (make-hash-table :test 'eq))
+        (stack '())
+        (ordered '())
+        (counter 0))
+    (labels ((visit (term)
+               (setf (gethash term index) counter
+                     (gethash term low) counter
+                     (gethash term on-stack) t)
+               (incf counter)
+               (push term stack)
+               (dolist (next (function-callees term))
+                 (cond ((not (gethash next index))
+                        (visit next)
+                        (setf (gethash term low)
+                              (min (gethash term low) (gethash next low))))
+                       ((gethash next on-stack)
+                        (setf (gethash term low)
+                              (min (gethash term low) (gethash next index))))))
+               (when (= (gethash term low) (gethash term index))
+                 (loop for member = (pop stack)
+                       do (setf (gethash member on-stack) nil)
+                          (push member ordered)
+                       until (eq member term)))))
+      (visit root))
+    (nreverse ordered)))
+
+(defun form-size (form)
+  "The number of atoms of FORM."
+  (cond ((consp form) (+ (form-size (car form)) (form-size (cdr form))))
+        ((null form) 0)
+        (t 1)))
+
+(defun pack-units (functions sizes)
+  "FUNCTIONS in their order as a list of units, each a list of terms
+whose SIZES add up to at most *UNIT-LIMIT* where one function alone
+does not exceed it."
+  (let ((units '()) (unit '()) (total 0))
+    (loop for term in functions
+          for size in sizes
+          do (when (and unit (> (+ total size) *unit-limit*))
+               (push (nreverse unit) units)
+               (setf unit '() total 0))
+             (push term unit)
+             (incf total size))
+    (when unit (push (nreverse unit) units))
+    (nreverse units)))
+
+(defun unit-form (terms)
+  "The form of the unit with the functions TERMS: a function of the
+vector of cells that returns their function objects in order."
+  `(lambda (cells)
+     (declare (type simple-vector cells) (ignorable cells)
+              (optimize (speed 3) (safety 0) (debug 0)))
+     (labels (,@(mapcar #'emit-function terms))
+       (list ,@(loop for term in terms
+                     collect `(function ,(term-name term)))))))
+
+(defun build-units (root functions variant)
+  "A validator function for ROOT whose FUNCTIONS are compiled as several
+units."
+  (let* ((*cells* (make-array (length functions)))
+         (*cell-index* (make-hash-table :test 'eq))
+         (*unit-of* (make-hash-table :test 'eq))
+         (*queue* '())
+         (cells *cells*)
+         (lock (sb-thread:make-mutex :name "schema units"))
+         units eager)
+    (loop for term in functions
+          for i from 0
+          do (setf (gethash term *cell-index*) i)
+             (term-name term))
+    ;; a first emission, with every call through a cell, gives the sizes
+    (let ((sizes (loop for term in functions
+                       collect (form-size (emit-function term)))))
+      (setf units (pack-units functions sizes)
+            eager (<= (reduce #'+ sizes) *eager-limit*)))
+    (loop for unit in units
+          for number from 0
+          do (dolist (term unit)
+               (setf (gethash term *unit-of*) number)))
+    (loop for unit in units
+          for number from 0
+          do (let* ((form (let ((*unit* number)) (unit-form unit)))
+                    (indices (loop for term in unit
+                                   collect (gethash term *cell-index*)))
+                    (depths (loop for term in unit
+                                  collect (gethash term *depth-terms*)))
+                    (done nil))
+               (flet ((compile-unit ()
+                        (sb-thread:with-mutex (lock)
+                          (unless done
+                            (loop for index in indices
+                                  for function
+                                    in (funcall (tape:compile-validator
+                                                 form :variant variant
+                                                 :constraint-propagation nil)
+                                                cells)
+                                  do (setf (svref cells index) function))
+                            (setf done t
+                                  form nil)))))
+                 (if eager
+                     (compile-unit)
+                     (loop for index in indices
+                           for depth-p in depths
+                           do (let ((index index) (depth-p depth-p))
+                                (setf (svref cells index)
+                                      (lambda (words strings at
+                                               &optional (depth 0))
+                                        (compile-unit)
+                                        (if depth-p
+                                            (funcall (svref cells index)
+                                                     words strings at depth)
+                                            (funcall (svref cells index)
+                                                     words strings at))))))))))
+    (let ((index (gethash root *cell-index*))
+          (depth (gethash root *depth-terms*)))
+      (if depth
+          (lambda (words strings at)
+            (funcall (the function (svref cells index)) words strings at 0))
+          (lambda (words strings at)
+            (funcall (the function (svref cells index)) words strings at))))))
+
+(defun build-validator (root variant)
+  "The function of a compiled validator for the term ROOT."
+  (let* ((*root* root)
+         (*uses* (count-uses root))
+         (*sizes* (make-hash-table :test 'eq))
+         (*functions* (make-hash-table :test 'eq))
+         (*depth-terms* (find-depth-terms root))
+         (*depth* nil)
+         (functions (ordered-functions root)))
+    (let ((form (single-form root)))
+      (if (<= (form-size form) *unit-limit*)
+          (tape:compile-validator form :variant variant)
+          (build-units root functions variant)))))

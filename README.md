@@ -10,7 +10,7 @@ Status: work in progress, no release yet.
 ## Requirements
 
 - SBCL on x86-64 with AVX2
-- jaysimd, cl-ppcre
+- jaysimd, tyrannosaurus-regex, cl-ppcre
 
 ## Use
 

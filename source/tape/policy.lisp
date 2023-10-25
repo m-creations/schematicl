@@ -40,15 +40,19 @@ and returns true when the value is valid."
      ,(validator-declarations words strings index)
      ,@body))
 
-(defun compile-validator (lambda-expression &key (variant :fast))
+(defun compile-validator (lambda-expression
+                         &key (variant :fast) (constraint-propagation t))
   "Compile LAMBDA-EXPRESSION and return the function. VARIANT :FAST
 compiles as written; :CHECKED compiles with full run-time checks, also
-inside the accessors of this package."
+inside the accessors of this package. Without CONSTRAINT-PROPAGATION
+the compiler skips that pass, which makes large forms compile several
+times faster and in a fraction of the memory."
   (let ((sb-c::*policy-min*
           (ecase variant
             (:fast sb-c::*policy-min*)
             (:checked (sb-c::process-optimize-decl '(optimize (safety 3))
-                                                   sb-c::*policy-min*)))))
+                                                   sb-c::*policy-min*))))
+        (sb-c::*constraint-propagate* constraint-propagation))
     (multiple-value-bind (function warnings-p failure-p)
         (handler-bind ((sb-ext:compiler-note #'muffle-warning))
           (compile nil lambda-expression))

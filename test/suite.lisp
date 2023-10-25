@@ -16,7 +16,13 @@
               (lambda (schema dialect resolver)
                 (jsonschema::compiled-validator schema dialect resolver
                                                 :variant :checked)))
-        (cons "fast" 'jsonschema::compiled-validator))
+        (cons "fast" 'jsonschema::compiled-validator)
+        ;; every function in a unit of its own, compiled on first use
+        (cons "units"
+              (lambda (schema dialect resolver)
+                (let ((jsonschema::*unit-limit* 0)
+                      (jsonschema::*eager-limit* 0))
+                  (jsonschema::compiled-validator schema dialect resolver)))))
   "The engines every test runs through: (label . function), the function
 taking a schema as a value tree, the default dialect and a resolver and
 returning a validator.")

@@ -46,6 +46,7 @@
    #:simple-pattern
    #:parse-simple-pattern
    #:simple-pattern-form
+   #:pattern-form
    ;; numbers
    #:signed-value
    #:unsigned-value
