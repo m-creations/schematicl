@@ -24,10 +24,17 @@
               i (if (evenp i) "true" "false")))
     (write-char #\] out)))
 
+(defun scaling-schema ()
+  "The schema of an array of objects of the flat kind."
+  (format nil "{\"type\":\"array\",\"items\":~a}"
+          (sb-ext:octets-to-string (file-octets (workload-file "flat.schema.json"))
+                                   :external-format :utf-8)))
+
 (defstruct workload
   name          ; printed
   target        ; nanoseconds per call, or NIL
-  instance      ; JSON text or bytes of the valid instance
+  instance      ; JSON text or bytes of the instance that is timed
+  (expected t)  ; the verdict on that instance
   invalid       ; list of JSON texts that must be rejected
   contenders    ; list of (label . validator)
   (unit 1))     ; elements per call, for a cost per element
@@ -35,8 +42,88 @@
 (defun specimen (function)
   (cons "specimen" (jsonschema::%make-validator function)))
 
-(defun compiled (schema-file)
-  (cons "compiled" (jsonschema:compile-schema (workload-file schema-file))))
+(defun compiled (schema)
+  "A contender compiled from SCHEMA, the name of a schema file of the
+workloads or JSON text."
+  (cons "compiled"
+        (jsonschema:compile-schema
+         (if (char= (char schema 0) #\{)
+             schema
+             (workload-file schema)))))
+
+(defun closed-schema (count)
+  "An object schema with COUNT properties of mixed types, three of them
+required, that accepts no other member."
+  (with-output-to-string (out)
+    (format out "{\"type\":\"object\",\"additionalProperties\":false,")
+    (format out "\"required\":[\"field0\",\"field1\",\"field2\"],\"properties\":{")
+    (dotimes (i count)
+      (format out "~:[,~;~]\"field~d\":{\"type\":\"~a\"}" (zerop i) i
+              (nth (mod i 4) '("integer" "string" "boolean" "number"))))
+    (format out "}}")))
+
+(defun closed-instance (count &key extra wrong-first)
+  "An instance for CLOSED-SCHEMA with every property; EXTRA appends a
+member the schema does not know, WRONG-FIRST gives the first a wrong
+type."
+  (with-output-to-string (out)
+    (write-char #\{ out)
+    (dotimes (i count)
+      (format out "~:[,~;~]\"field~d\":~a" (zerop i) i
+              (if (and wrong-first (zerop i))
+                  "\"x\""
+                  (nth (mod i 4) '("17" "\"text\"" "true" "2.5")))))
+    (when extra (format out ",\"other\":1"))
+    (write-char #\} out)))
+
+(defparameter *kinds* '("circle" "square" "triangle" "polygon" "ellipse" "line"))
+
+(defun tagged-schema ()
+  "A oneOf over object schemas that differ in the constant of one
+member."
+  (format nil "{\"oneOf\":[~{~a~^,~}]}"
+          (loop for kind in *kinds*
+                for i from 0
+                collect (format nil "{\"type\":\"object\",\"properties\":{\"kind\":{\"const\":\"~a\"},\"size~d\":{\"type\":\"number\",\"minimum\":0},\"label\":{\"type\":\"string\"}},\"required\":[\"kind\",\"size~d\"]}"
+                                kind i i))))
+
+(defun large-schema (count)
+  "A schema with COUNT definitions of six keywords and properties each,
+which refer to each other, in the manner of an interface description."
+  (with-output-to-string (out)
+    (format out "{\"$ref\":\"#/$defs/type0\",\"$defs\":{")
+    (dotimes (i count)
+      (format out "~:[,~;~]\"type~d\":{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"integer\",\"minimum\":0},\"name\":{\"type\":\"string\",\"maxLength\":40},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"next\":{\"$ref\":\"#/$defs/type~d\"},\"other\":{\"$ref\":\"#/$defs/type~d\"}}}"
+              (zerop i) i (mod (1+ i) count) (mod (* 7 (1+ i)) count)))
+    (format out "}}")))
+
+(defun large-instance (depth)
+  (if (zerop depth)
+      "{\"id\":1,\"name\":\"leaf\",\"tags\":[\"a\",\"b\"]}"
+      (format nil "{\"id\":~d,\"name\":\"node\",\"tags\":[\"x\"],\"next\":~a,\"other\":~a}"
+              depth (large-instance (1- depth)) (large-instance (1- depth)))))
+
+(defun fhir-file (name)
+  (probe-file (asdf:system-relative-pathname
+               "schematicl-jsonschema" (format nil "vendor/fhir-r4/~a" name))))
+
+(defun fhir-workloads ()
+  "The workloads on the FHIR schema, when script/fetch-fhir.sh has
+fetched it."
+  (let ((schema (fhir-file "fhir.schema.json")))
+    (if (null schema)
+        (progn (format t "~&FHIR workloads skipped: run script/fetch-fhir.sh ~
+to fetch the schema.~%")
+               '())
+        (let ((contender (cons "compiled" (jsonschema:compile-schema schema))))
+          (loop for example in '("patient-example" "observation-example"
+                                 "bundle-example")
+                collect (make-workload
+                         :name (format nil "fhir/~a"
+                                       (subseq example 0 (position #\- example)))
+                         :instance (file-octets
+                                    (fhir-file (format nil "~a.json" example)))
+                         :contenders (list contender)))))))
 
 (defun workloads ()
   (flet ((file (name) (file-octets (workload-file name))))
@@ -80,24 +167,67 @@
                                "[\"gr\\u00fcn\"]")
                     :contenders (list (compiled "strings.schema.json")
                                       (specimen #'strings-specimen)))
+     ;; the same workloads on instances that fail early and late
+     (make-workload :name "flat/early" :expected nil
+                    :instance "{\"values\":\"x\",\"name\":\"benchmark flat\",\"active\":true}"
+                    :contenders (list (compiled "flat.schema.json")))
+     (make-workload :name "flat/late" :expected nil
+                    :instance "{\"values\":[3,14,15,92,65,35,89,79,32,38],\"name\":\"benchmark flat\",\"active\":1}"
+                    :contenders (list (compiled "flat.schema.json")))
+     (make-workload :name "numbers/early" :expected nil
+                    :instance (format nil "[-1~{,~d~}]" (loop for i from 1 below 100 collect i))
+                    :contenders (list (compiled "numbers.schema.json")))
+     (make-workload :name "numbers/late" :expected nil
+                    :instance (format nil "[~{~d,~}-1]" (loop for i from 1 below 100 collect i))
+                    :contenders (list (compiled "numbers.schema.json")))
+     (make-workload :name "numbers/bound"
+                    :instance (format nil "[~{~a~^,~}]" (loop repeat 100 collect "0.0"))
+                    :contenders (list (compiled "numbers.schema.json")))
+     ;; further shapes
+     (make-workload :name "closed"
+                    :instance (closed-instance 24)
+                    :invalid (list (closed-instance 24 :extra t)
+                                   (closed-instance 24 :wrong-first t) "{}")
+                    :contenders (list (compiled (closed-schema 24))))
+     (make-workload :name "closed/early" :expected nil
+                    :instance (closed-instance 24 :wrong-first t)
+                    :contenders (list (compiled (closed-schema 24))))
+     (make-workload :name "closed/late" :expected nil
+                    :instance (closed-instance 24 :extra t)
+                    :contenders (list (compiled (closed-schema 24))))
+     (make-workload :name "tagged"
+                    :instance "{\"kind\":\"ellipse\",\"size4\":2.5,\"label\":\"e\"}"
+                    :invalid '("{\"kind\":\"ellipse\",\"size3\":1}"
+                               "{\"kind\":\"oval\",\"size4\":1}" "{\"size4\":1}"
+                               "{\"kind\":\"line\",\"size5\":-1}")
+                    :contenders (list (compiled (tagged-schema))))
+     (make-workload :name "large"
+                    :instance (large-instance 4)
+                    :invalid (list "{}" "{\"id\":1,\"next\":{\"id\":-1}}")
+                    :contenders (list (compiled (large-schema 60))))
      (make-workload :name "scaling/100" :unit 100
                     :instance (scaling-instance 100)
                     :invalid '("[{}]")
-                    :contenders (list (specimen #'scaling-specimen)))
+                    :contenders (list (compiled (scaling-schema))
+                                      (specimen #'scaling-specimen)))
      (make-workload :name "scaling/1000" :unit 1000
                     :instance (scaling-instance 1000)
-                    :contenders (list (specimen #'scaling-specimen)))
+                    :contenders (list (compiled (scaling-schema))
+                                      (specimen #'scaling-specimen)))
      (make-workload :name "scaling/10000" :unit 10000
                     :instance (scaling-instance 10000)
-                    :contenders (list (specimen #'scaling-specimen))))))
+                    :contenders (list (compiled (scaling-schema))
+                                      (specimen #'scaling-specimen))))))
 
 (defun check-verdicts (workload)
   "Signal an error unless every contender accepts the instance of
 WORKLOAD and rejects its invalid instances."
   (loop for (label . validator) in (workload-contenders workload)
-        do (unless (jsonschema:validate
-                    validator (jaysimd:parse-document (workload-instance workload)))
-             (error "~a/~a rejects its instance."
+        do (unless (eq (workload-expected workload)
+                       (jsonschema:validate
+                        validator
+                        (jaysimd:parse-document (workload-instance workload))))
+             (error "~a/~a gives the wrong verdict on its instance."
                     (workload-name workload) label))
            (dolist (json (workload-invalid workload))
              (when (jsonschema:validate validator (jaysimd:parse-document json))
@@ -120,10 +250,10 @@ true verdicts over CALLS validations."
               (/ consed (float calls 1d0))
               valid))))
 
-(defun measure (validator document calls repetitions)
+(defun measure (validator document calls repetitions expected)
   "The minimum and the maximum of the nanoseconds per call over
 REPETITIONS runs, the largest allocation per call, and true when every
-verdict was true."
+verdict was EXPECTED."
   (dotimes (i 10000)
     (jsonschema:validate validator document))
   (sb-ext:gc :full t)
@@ -134,7 +264,7 @@ verdict was true."
         (setf fastest (if fastest (min fastest time) time)
               slowest (max slowest time)
               allocated (max allocated bytes))
-        (unless (= count calls)
+        (unless (= count (if expected calls 0))
           (setf valid nil))))
     (values fastest slowest allocated valid)))
 
@@ -148,7 +278,7 @@ with a target allocated."
   (let ((success t))
     (format t "~&~14a ~10a ~12a ~8a ~8a ~10a~%"
             "workload" "contender" "ns" "spread" "bytes" "target")
-    (dolist (workload (workloads))
+    (dolist (workload (append (workloads) (fhir-workloads)))
       (when (or (null only) (member (workload-name workload) only
                                     :test #'string=))
         (check-verdicts workload)
@@ -158,7 +288,8 @@ with a target allocated."
           (loop for (label . validator) in (workload-contenders workload)
                 do (multiple-value-bind (fastest slowest allocated valid)
                        (measure validator document
-                                (max 20 (floor calls unit)) repetitions)
+                                (max 20 (floor calls unit)) repetitions
+                                (workload-expected workload))
                      (let ((allocates (>= allocated 0.5d0)))
                        (when (or (not valid) (and target allocates))
                          (setf success nil))
@@ -173,4 +304,27 @@ with a target allocated."
                                      (t (format nil "~d MISSED" target)))
                                (cond ((not valid) "WRONG VERDICT")
                                      ((and target allocates) "ALLOCATES")))))))))
+    (report-compilation)
     success))
+
+(defun report-compilation ()
+  (format t "~&~%~32a ~10a~%" "compile-schema" "ms")
+  (flet ((report (name schema &rest arguments)
+           (let ((start (get-internal-real-time)))
+             (apply #'jsonschema:compile-schema schema arguments)
+             (format t "~32a ~10,1f~%" name
+                     (/ (* 1000.0 (- (get-internal-real-time) start))
+                        internal-time-units-per-second)))))
+    (loop for (name uri dialect)
+            in '(("metaschema draft 4" "http://json-schema.org/draft-04/schema" :draft4)
+                 ("metaschema draft 6" "http://json-schema.org/draft-06/schema" :draft6)
+                 ("metaschema draft 7" "http://json-schema.org/draft-07/schema" :draft7)
+                 ("metaschema 2019-09" "https://json-schema.org/draft/2019-09/schema" :draft2019-09)
+                 ("metaschema 2020-12" "https://json-schema.org/draft/2020-12/schema" :draft2020-12))
+          do (report name (format nil "{\"$ref\":\"~a\"}" uri)
+                     :default-dialect dialect))
+    (report "large (60 definitions)" (large-schema 60))
+    (report "closed (24 properties)" (closed-schema 24))
+    (let ((fhir (fhir-file "fhir.schema.json")))
+      (when fhir
+        (report "fhir, units on first use" fhir)))))
