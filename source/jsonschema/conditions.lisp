@@ -15,6 +15,12 @@ JSON Pointer as fragment, or NIL when no place is known."))
   (:documentation "Signalled when a schema cannot be compiled: an unknown
 dialect, an unresolvable reference, a malformed keyword value."))
 
+(setf (documentation 'schema-error-message 'function)
+      "What is wrong with the schema, as a string."
+      (documentation 'schema-error-location 'function)
+      "The URI of the offending subschema with its JSON Pointer as
+fragment, or NIL when no place is known.")
+
 (defun schema-error (location control &rest arguments)
   (error 'schema-error :message (apply #'format nil control arguments)
                        :location location))

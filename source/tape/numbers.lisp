@@ -36,6 +36,15 @@ has no trailing zero."
   (digits 1 :type (integer 1) :read-only t)
   (exponent 0 :type integer :read-only t))
 
+(setf (documentation 'tiny-p 'function)
+      "True when the argument is a TINY."
+      (documentation 'tiny-negative-p 'function)
+      "True when the TINY is below zero."
+      (documentation 'tiny-digits 'function)
+      "The digits of the TINY as a positive integer without trailing zero."
+      (documentation 'tiny-exponent 'function)
+      "The power of ten by which the digits of the TINY are multiplied.")
+
 (defun read-exact-number (octets start end)
   "The exact value of the JSON number token in OCTETS between START and
 END: an integer, a ratio, or a TINY for a non-zero value below ten to

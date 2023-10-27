@@ -5,7 +5,8 @@ code once; the compiled validator then checks instances parsed by
 jaysimd without building an
 intermediate tree.
 
-Status: work in progress, no release yet.
+Status: passes the required tests of the JSON Schema Test Suite for
+Draft 4, Draft 6, Draft 7, 2019-09 and 2020-12. No release yet.
 
 ## Requirements
 
@@ -27,6 +28,20 @@ documents are resolved through `*schema-resolver*` or the `:resolver`
 argument; the library opens no network connection. `validate` returns
 true or false.
 
+What to know:
+
+- A validator may be shared by threads, and schemas may be compiled
+  concurrently.
+- `format` is an annotation and never fails a validation.
+- Numbers are compared by the exact value of their literals: `1.0` is
+  an integer and equals `1`, and `multipleOf` is exact for decimals.
+- An object with a repeated member name is checked at every occurrence.
+- `compile-schema` signals `schema-error` for a schema it cannot
+  compile. `validate` signals `recursion-limit-exceeded` when a schema
+  refers to itself without descending into the instance.
+- A very large schema is compiled in parts on first use: the first
+  validation that reaches a part pays for its compilation.
+
 ## Tests
 
     script/fetch-test-suite.sh
@@ -40,7 +55,11 @@ commit into `vendor/`. The tests need hu.dwim.stefil.
     script/benchmark.sh
 
 prints, per workload, the time of one validation in nanoseconds (the
-minimum of five runs), the spread of the runs and the bytes allocated.
+minimum of five runs), the spread of the runs and the bytes allocated,
+and at the end the time `compile-schema` takes for some schemas.
+`script/fetch-fhir.sh` fetches the JSON Schema of HL7 FHIR release 4
+with three example resources into `vendor/`; the benchmark includes
+them when they are there.
 
 ## Licence
 
