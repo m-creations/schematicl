@@ -368,10 +368,6 @@ one."
     (:signed (values (- (expt 2 63)) (1- (expt 2 63))))
     (:unsigned (values (expt 2 63) (1- (expt 2 64))))))
 
-(defun round-up (rational)
-  "The smallest integer not below RATIONAL."
-  (- (floor (- rational))))
-
 (defun emit-bound (kind constant exclusive env)
   (let ((value (env-value env))
         (exact `(,(if (eq kind :min) 'tape:exact-at-least-p 'tape:exact-at-most-p)
@@ -386,12 +382,12 @@ one."
           (if (eq kind :min)
               (let ((threshold (if exclusive
                                    (1+ (floor constant))
-                                   (round-up constant))))
+                                   (ceiling constant))))
                 (cond ((<= threshold lowest) t)
                       ((> threshold highest) nil)
                       (t `(>= ,value ,threshold))))
               (let ((threshold (if exclusive
-                                   (1- (round-up constant))
+                                   (1- (ceiling constant))
                                    (floor constant))))
                 (cond ((>= threshold highest) t)
                       ((< threshold lowest) nil)
@@ -540,7 +536,7 @@ END match PATTERN."
                                  append (mapcar #'car properties))
                            observed)
                    :test #'string= :from-end t))
-           (seen (loop repeat (floor (+ (length observed) 61) 62)
+           (seen (loop repeat (ceiling (length observed) 62)
                        collect (gensym "SEEN")))
            (block (gensym "MEMBERS"))
            (name (gensym "NAME"))
