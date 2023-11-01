@@ -150,6 +150,20 @@ integer."
           ((= tag +double+) (integral-double-p words strings index))
           (t nil))))
 
+(define-accessor value-type (words strings index) (words octets index)
+    "The JSON type of the value at INDEX as one value to dispatch on:
+:OBJECT, :ARRAY, :STRING, :INTEGER, :NUMBER, :BOOLEAN or :NULL. A
+number is an :INTEGER when its value is integral, however it is
+written; TAG tells the notations apart."
+  (let ((tag (tag (aref words index))))
+    (cond ((= tag +object+) :object)
+          ((= tag +array+) :array)
+          ((or (= tag +short-string+) (= tag +long-string+)) :string)
+          ((or (= tag +true+) (= tag +false+)) :boolean)
+          ((= tag +null+) :null)
+          ((integral-number-p words strings index) :integer)
+          (t :number))))
+
 (defun exact-at-least-p (words strings index constant exclusive)
   "True when the number at INDEX is at least the rational CONSTANT, or
 greater than it when EXCLUSIVE."

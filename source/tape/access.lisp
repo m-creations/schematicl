@@ -192,3 +192,10 @@ between START and END."
 (define-load load-16 2 sb-sys:sap-ref-16)
 (define-load load-32 4 sb-sys:sap-ref-32)
 (define-load load-64 8 sb-sys:sap-ref-64)
+
+(defun string-value (strings word)
+  "The string WORD, short or long, as a Lisp string."
+  (declare (type octets strings) (type word word))
+  (multiple-value-bind (start end) (string-range strings word)
+    (sb-ext:octets-to-string strings :start start :end end
+                                     :external-format :utf-8)))

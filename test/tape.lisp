@@ -179,3 +179,36 @@ one longer."
                                :initial-element 1)))
     (is (= #x0101010101010101 (funcall load buffer 4)))
     (signals error (funcall load buffer 5))))
+
+(deftest test-find-member ()
+  (let ((long (make-string 300 :initial-element #\k)))
+    (with-tapes (words strings
+                 (format nil "{\"a\":1,\"bé\":[2,3],\"a\":4,\"~a\":\"x\",\"\":null}"
+                         long))
+      (flet ((signed (index) (and index (tape:signed-value words index))))
+        (is (eql 1 (signed (tape:find-constant-member words strings 1 "a"))))
+        (is (eql 1 (signed (tape:find-member words strings 1
+                                             (tape:utf-8-octets "a")))))
+        (is (null (tape:find-constant-member words strings 1 "b")))
+        (is (null (tape:find-member words strings 1 (tape:utf-8-octets "b"))))
+        (let ((index (tape:find-constant-member words strings 1 "bé")))
+          (is (tape:array-p (tape:word words index)))
+          (is (eql index (tape:find-member words strings 1
+                                           (tape:utf-8-octets "bé")))))
+        (let ((index (tape:find-member words strings 1
+                                       (tape:utf-8-octets long))))
+          (is (string= "x" (tape:string-value strings
+                                              (tape:word words index)))))
+        (is (tape:null-p
+             (tape:word words
+                        (tape:find-constant-member words strings 1 ""))))))
+    (with-tapes (words strings "{}")
+      (is (null (tape:find-constant-member words strings 1 "a"))))))
+
+(deftest test-string-value ()
+  (dolist (string (list "" "a" "é日😀" (make-string 400 :initial-element #\é)))
+    (with-tapes (words strings (format nil "[\"~a\"]" string))
+      (is (string= string (tape:string-value strings (tape:word words 2))))))
+  (with-tapes (words strings "[\"a\\n\\u00e9\"]")
+    (is (string= (format nil "a~%é")
+                 (tape:string-value strings (tape:word words 2))))))

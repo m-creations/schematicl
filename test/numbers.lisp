@@ -180,3 +180,13 @@
             (tape:string-range strings (tape:word words e))
           (is (= 10 (- end start)))
           (is (= 4 (tape:count-code-points strings start end))))))))
+
+(deftest test-value-type ()
+  (with-tapes (words strings
+               "[null,true,false,1,-1,18446744073709551615,1.5,1.0,1e2,\"s\",[],{}]")
+    (let ((types '()))
+      (tape:do-elements (element words 1)
+        (push (tape:value-type words strings element) types))
+      (is (equal '(:null :boolean :boolean :integer :integer :integer :number
+                   :integer :integer :string :array :object)
+                 (reverse types))))))

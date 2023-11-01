@@ -269,7 +269,8 @@ are filled in later, when the node may refer to itself."
 
 (defun formula-key (formula)
   (cond ((term-p formula) (list :term (term-id formula)))
-        ((pattern-p formula) (list :pattern (pattern-source formula)))
+        ((tape:pattern-p formula)
+         (list :pattern (tape:pattern-source formula)))
         ((consp formula)
          (cons (formula-key (car formula)) (formula-key (cdr formula))))
         (t formula)))

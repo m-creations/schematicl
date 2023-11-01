@@ -79,6 +79,23 @@ NAME, a string or a vector of bytes. STRINGS and WORD are variables."
                 (ignorable ,buffer))
        ,(name=-form buffer value name))))
 
+(defun find-member (words strings index name)
+  "The index of the value of the first member of the object at INDEX
+whose name has the UTF-8 bytes NAME, or NIL when there is none."
+  (declare (type words words) (type octets strings name) (type index index))
+  (do-members (word value words index)
+    (when (string-word= strings word name) (return value))))
+
+(defmacro find-constant-member (words strings index name)
+  "The index of the value of the first member of the object at INDEX
+that is named by the literal string NAME, or NIL when there is none."
+  (let ((buffer (gensym "STRINGS")) (word (gensym "WORD"))
+        (value (gensym "VALUE")))
+    `(let ((,buffer ,strings))
+       (declare (type octets ,buffer) (ignorable ,buffer))
+       (do-members (,word ,value ,words ,index)
+         (when (name= ,buffer ,word ,name) (return ,value))))))
+
 (defun name-case-form (strings word clauses otherwise)
   "A form that dispatches on the string at the tape word WORD. CLAUSES
 is a list of (NAMES . FORMS): the forms of the clause that lists the

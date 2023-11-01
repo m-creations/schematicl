@@ -30,10 +30,6 @@
   source                 ; the node that holds the reference
   (target nil))
 
-(defstruct (pattern (:copier nil))
-  source
-  scanner)
-
 (defstruct (context (:copier nil))
   default-dialect
   resolver
@@ -218,10 +214,13 @@ to KIND. Signals SCHEMA-ERROR when the value is malformed."
              (if (json-object-p value) (first-occurrences value) (bad)))
            (pattern (source)
              (if (stringp source)
-                 (make-pattern :source source
-                               :scanner (handler-case
-                                            (ecmascript-scanner source)
-                                          (error () (bad))))
+                 (handler-case (tape:compile-pattern source)
+                   (tape:pattern-refused (condition)
+                     (schema-error (node-location node)
+                                   "The keyword ~a holds a pattern that ~
+                                    cannot be matched, ~s: ~a"
+                                   name source
+                                   (tape:pattern-refused-reason condition))))
                  (bad))))
     (ecase kind
       (:schema (child value))

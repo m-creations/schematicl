@@ -1,6 +1,6 @@
 ;;;; SPDX-License-Identifier: AGPL-3.0-or-later
 
-(in-package #:schematicl-jsonschema)
+(in-package #:schematicl-jsonschema/test)
 
 (defparameter *general-categories*
   '(("Letter" . "L") ("Cased_Letter" . "LC") ("Uppercase_Letter" . "Lu")

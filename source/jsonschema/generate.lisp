@@ -445,10 +445,7 @@ one."
                    (<= (tape:count-code-points strings ,start ,end)
                        ,maximum)))))
       (:pattern
-       (or (tape:pattern-form (pattern-source (second check))
-                              'strings start end)
-           `(pattern-matches-p ,(pattern-scanner (second check))
-                               strings ,start ,end)))
+       (tape:pattern-form (second check) 'strings start end))
       (:string-enum
        (tape:name-case-form 'strings (env-word env)
                             (list (cons (rest check) '(t)))
@@ -506,8 +503,7 @@ one."
 (defun name-pattern-form (pattern start end)
   "A form that is true when the bytes of a member name between START and
 END match PATTERN."
-  (or (tape:pattern-form (pattern-source pattern) 'strings start end)
-      `(pattern-matches-p ,(pattern-scanner pattern) strings ,start ,end)))
+  (tape:pattern-form pattern 'strings start end))
 
 (defun member-terms (name origins)
   "The terms that apply to the value of the member NAME."

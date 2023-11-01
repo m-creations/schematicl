@@ -166,7 +166,23 @@
     (is (check "^\\p{Letter}+$" "aé"))
     (is (not (check "^\\p{Letter}+$" "a1")))
     (is (check "^\\p{Lu}$" "A"))
-    (is (check "^\\p{Script=Greek}+$" "αβ"))
     (is (check "^.$" "x"))
     (is (not (check "^.$" "\\r")))
-    (is (check "a" "xax"))))
+    (is (check "a" "xax"))
+    (is (check "^true|false$" "xfalse"))
+    (is (not (check "^true|false$" "xtruex")))))
+
+(deftest test-refused-schema-patterns ()
+  ;; refused when the schema is compiled, with the pattern and its place
+  (dolist (schema '("{\"properties\":{\"a\":{\"pattern\":\"(?=a)b\"}}}"
+                    "{\"properties\":{\"a\":{\"patternProperties\":{\"(a)\\\\1\":true}}}}"
+                    "{\"properties\":{\"a\":{\"pattern\":\"^\\\\p{Script=Greek}+$\"}}}"))
+    (handler-case (progn (jsonschema:compile-schema schema)
+                         (is nil "~a compiled" schema))
+      (jsonschema:schema-error (condition)
+        (is (search "#/properties/a"
+                    (jsonschema:schema-error-location condition)))
+        (is (or (search "(?=a)b" (jsonschema:schema-error-message condition))
+                (search "(a)" (jsonschema:schema-error-message condition))
+                (search "Script=Greek"
+                        (jsonschema:schema-error-message condition))))))))

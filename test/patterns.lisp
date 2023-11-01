@@ -38,7 +38,7 @@
         (is pattern)
         (when pattern
           (let* ((form (tape:simple-pattern-form pattern 'strings 'start 'end))
-                 (scanner (jsonschema::ecmascript-scanner source)))
+                 (scanner (ecmascript-scanner source)))
             (is form)
             (dolist (variant '(:fast :checked))
               (let ((test (tape:compile-validator
@@ -82,12 +82,16 @@
     "^urn:oid:[0-2](\\.(0|[1-9][0-9]*))+$"
     "^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
     "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?$"
+    "^true|false$" "^[0]|([1-9][0-9]*)$"
     "f.o" "f.*o" "^.*bar$" "^[^#]*#?$" "^(a|b)c?$" "a.b" "(a|b)c" "^a*b+c$"
-    "^\\s+x" "[\\s,]+" "a\\sb"))
+    "^\\s+x" "[\\s,]+" "a\\sb" "a$" "(a|b)b$" "^\\p{Letter}+$" "\\p{Lu}"
+    "[^\\S]" "[a-z\\S]" "^\\W$" "^[\\d-]+$"
+    ;; decided by plain code where the automaton is too large
+    "^a{0,9999}$"))
 
 (defparameter *engine-refused*
-  '("^true|false$" "^[0]|([1-9][0-9]*)$" "a$" "a*?" "\\bfoo" "(?=a)b"
-    "^\\p{Letter}+$" "\\u0041" "[^\\S]" "[a-z\\S]"))
+  '("a*?" "a++" "\\bfoo" "(?=a)b" "(?!a)b" "(a)\\1" "(^a)" "^\\p{Script=Greek}+$"
+    "\\p{Nonsense}" "(" "[" "a{2,1}" "(a|b){0,9999}c{0,9999}$"))
 
 (defun engine-subjects ()
   (append (pattern-subjects)
@@ -99,6 +103,7 @@
                 "urn:uuid:C757873D-ec9a-4326-a141-556f43239520"
                 "QUJD" "QUJD REVG" "QUJ" "-12.5e3" "007" "0.5" "f.o" "foo" "fo"
                 "fxxo" "bar" "xbar" "a#" "a#b" "ac" "bc" "cc" "aabbc" "abc"
+                "true" "false" "truex" "xfalse" "xtruex" "0" "10" "x10" "A" "É"
                 (format nil "a~cb" (code-char #xA0))
                 (format nil "a~cb" (code-char #x2028))
                 (format nil "a~cb" #\Tab) (format nil "a~cb" (code-char 11))
@@ -106,34 +111,55 @@
                 (format nil "f~co" #\Return) (format nil "f~co" #\Newline)
                 "a,b" "日本 語")))
 
-(deftest test-byte-engine-patterns ()
+(deftest test-engine-patterns ()
   (let ((compared 0) (matched 0))
     (dolist (source *engine-patterns*)
-      (let ((form (tape::byte-engine-form source 'strings 'start 'end))
-            (scanner (jsonschema::ecmascript-scanner source)))
-        (is form "the byte engine refuses ~a" source)
-        (when form
-          (let ((test (tape:compile-validator
-                       `(lambda (strings start end)
-                          (declare (type tape:octets strings)
-                                   (type tape:offset start end))
-                          ,form))))
-            (dolist (subject (engine-subjects))
-              (let* ((octets (tape:utf-8-octets subject))
-                     (padded (concatenate 'tape:octets (tape:utf-8-octets "za")
-                                          octets (tape:utf-8-octets "az")))
-                     (expected (and (cl-ppcre:scan scanner subject) t)))
-                (incf compared)
-                (when expected (incf matched))
-                (is (eq expected (funcall test octets 0 (length octets)))
-                    "~a on ~s" source subject)
-                (is (eq expected
-                        (funcall test padded 2 (+ 2 (length octets))))
-                    "~a on ~s inside a buffer" source subject)))))))
-    (is (> compared 7000))
-    (is (> matched 500))))
+      (let* ((pattern (tape:compile-pattern source))
+             (scanner (ecmascript-scanner source))
+             (test (tape:compile-validator
+                    `(lambda (strings start end)
+                       (declare (type tape:octets strings)
+                                (type tape:offset start end))
+                       ,(tape:pattern-form pattern 'strings 'start 'end)))))
+        (dolist (subject (engine-subjects))
+          (let* ((octets (tape:utf-8-octets subject))
+                 (padded (concatenate 'tape:octets (tape:utf-8-octets "za")
+                                      octets (tape:utf-8-octets "az")))
+                 (expected (and (cl-ppcre:scan scanner subject) t)))
+            (incf compared)
+            (when expected (incf matched))
+            (is (eq expected (and (funcall test octets 0 (length octets)) t))
+                "~a on ~s" source subject)
+            (is (eq expected
+                    (and (funcall test padded 2 (+ 2 (length octets))) t))
+                "~a on ~s inside a buffer" source subject)
+            (is (eq expected
+                    (tape:pattern-matches-p pattern padded
+                                            :start 2
+                                            :end (+ 2 (length octets))))
+                "~a on the bytes of ~s" source subject)
+            (is (eq expected (tape:pattern-matches-p pattern subject))
+                "~a on the string ~s" source subject)))))
+    (is (> compared 10000))
+    (is (> matched 800))))
 
-(deftest test-byte-engine-refusals ()
+(deftest test-engine-refusals ()
   (dolist (source *engine-refused*)
-    (is (null (tape::byte-engine-form source 'strings 'start 'end))
-        "the byte engine takes ~a" source)))
+    (signals tape:pattern-refused (tape:compile-pattern source)))
+  ;; a second engine takes what the built-in matchers refuse
+  (let* ((tape:*second-pattern-engine*
+           (lambda (source)
+             (when (string= source "(a)\\1")
+               (lambda (octets start end)
+                 (search (tape:utf-8-octets "aa") octets
+                         :start2 start :end2 end)))))
+         (pattern (tape:compile-pattern "(a)\\1")))
+    (is (tape:pattern-matches-p pattern "baab"))
+    (is (not (tape:pattern-matches-p pattern "abab")))
+    (is (funcall (tape:compile-validator
+                  `(lambda (strings start end)
+                     (declare (type tape:octets strings)
+                              (type tape:offset start end))
+                     ,(tape:pattern-form pattern 'strings 'start 'end)))
+                 (tape:utf-8-octets "baab") 0 4))
+    (signals tape:pattern-refused (tape:compile-pattern "(b)\\1"))))

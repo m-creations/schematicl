@@ -38,7 +38,7 @@ keys of VALUE."
         ((string= type "integer") (integerp value))))
 
 (defun matches-p (pattern string)
-  (and (cl-ppcre:scan (pattern-scanner pattern) string) t))
+  (tape:pattern-matches-p pattern string))
 
 (defun reference-destination (reference)
   "The node that REFERENCE leads to in the current dynamic scope."

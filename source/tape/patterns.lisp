@@ -250,172 +250,110 @@ STRINGS, START and END are variables."
                                       ,(byte-test-form set byte)))))))))
         (t nil)))))
 
-(defparameter *ecma-white-space*
-  (append (mapcar #'code-char
-                  '(9 10 11 12 13 32 #xA0 #x1680 #x2028 #x2029 #x202F #x205F
-                    #x3000 #xFEFF))
-          (loop for code from #x2000 to #x200A collect (code-char code)))
-  "The characters that \\s matches in ECMA-262.")
+(define-condition pattern-refused (error)
+  ((source :initarg :source :reader pattern-refused-source)
+   (reason :initarg :reason :reader pattern-refused-reason))
+  (:report (lambda (condition stream)
+             (format stream "The pattern ~s cannot be matched: ~a"
+                     (pattern-refused-source condition)
+                     (pattern-refused-reason condition))))
+  (:documentation "Signalled by COMPILE-PATTERN for a regular expression
+that is malformed or that no matcher decides in linear time."))
 
-(defun class-text (characters &key negated)
-  "The text of a character class with the members CHARACTERS."
-  (with-output-to-string (out)
-    (write-char #\[ out)
-    (when negated (write-char #\^ out))
-    (dolist (character characters)
-      (case character
-        (#\Newline (write-string "\\n" out))
-        (#\Return (write-string "\\r" out))
-        (#\Tab (write-string "\\t" out))
-        ((#\] #\\ #\^ #\-) (write-char #\\ out) (write-char character out))
-        (t (write-char character out))))
-    (write-char #\] out)))
+(setf (documentation 'pattern-refused-source 'function)
+      "The source of the refused pattern."
+      (documentation 'pattern-refused-reason 'function)
+      "Why the pattern was refused, as a string.")
 
-(defun rewrite-class (body)
-  "The text of a class equivalent to the class with the text BODY
-between its brackets, with \\s and \\S expanded; NIL when it cannot be
-expressed."
-  (let* ((negated (and (plusp (length body)) (char= (char body 0) #\^)))
-         (items (if negated (subseq body 1) body))
-         (white (search "\\s" items))
-         (non-white (search "\\S" items)))
-    (cond ((and (null white) (null non-white))
-           (format nil "[~a]" body))
-          (non-white
-           ;; a positive class of single characters and \S: all but the
-           ;; white space it does not name
-           (let ((named '()) (position 0))
-             (when (or negated white) (return-from rewrite-class nil))
-             (loop while (< position (length items))
-                   do (let ((character (char items position)))
-                        (cond ((char/= character #\\)
-                               (when (char= character #\-)
-                                 (return-from rewrite-class nil))
-                               (push character named)
-                               (incf position))
-                              (t
-                               (let ((escaped (char items (1+ position))))
-                                 (case escaped
-                                   (#\S)
-                                   (#\n (push #\Newline named))
-                                   (#\r (push #\Return named))
-                                   (#\t (push #\Tab named))
-                                   (#\f (push (code-char 12) named))
-                                   (#\v (push (code-char 11) named))
-                                   (t (return-from rewrite-class nil))))
-                               (incf position 2)))))
-             (let ((excluded (set-difference *ecma-white-space* named)))
-               (and excluded (class-text excluded :negated t)))))
-          (t
-           (let ((expansion (class-text *ecma-white-space*)))
-             (with-output-to-string (out)
-               (write-char #\[ out)
-               (when negated (write-char #\^ out))
-               (loop with position = 0
-                     while (< position (length items))
-                     do (cond ((and (char= (char items position) #\\)
-                                    (< (1+ position) (length items))
-                                    (char= (char items (1+ position)) #\s))
-                               (write-string expansion out
-                                             :start 1
-                                             :end (1- (length expansion)))
-                               (incf position 2))
-                              ((char= (char items position) #\\)
-                               (write-string items out :start position
-                                                       :end (+ position 2))
-                               (incf position 2))
-                              (t (write-char (char items position) out)
-                                 (incf position))))
-               (write-char #\] out)))))))
+(defvar *second-pattern-engine* nil
+  "NIL, or a function that is called with the source of a pattern which
+the built-in matchers refuse. It returns a function of a vector of
+bytes and the start and end of a range in it that is true when the
+range contains a match, or NIL to refuse the pattern as well.")
 
-(defun rewrite-for-byte-engine (source)
-  "SOURCE, an ECMA-262 regular expression, in the syntax and with the
-meaning of the byte engine, and whether it was anchored at the start
-and at the end, as three values; NIL when it cannot be rewritten."
-  (let* ((length (length source))
-         (start-anchored (and (plusp length) (char= (char source 0) #\^)))
-         (end-anchored
-           (and (plusp length)
-                (char= (char source (1- length)) #\$)
-                ;; an even number of backslashes before it
-                (evenp (loop for i downfrom (- length 2) to 0
-                             while (char= (char source i) #\\)
-                             count t))))
-         (position (if start-anchored 1 0))
-         (end (if end-anchored (1- length) length))
-         (depth 0))
-    (values
-     (with-output-to-string (out)
-       (loop while (< position end)
-             do (let ((character (char source position)))
-                  (case character
-                    (#\\
-                     (when (>= (1+ position) end)
-                       (return-from rewrite-for-byte-engine nil))
-                     (let ((escaped (char source (1+ position))))
-                       (case escaped
-                         (#\s (write-string (class-text *ecma-white-space*) out))
-                         (#\S (write-string (class-text *ecma-white-space*
-                                                        :negated t)
-                                            out))
-                         (t (write-char character out)
-                            (write-char escaped out))))
-                     (incf position 2))
-                    (#\[
-                     (let ((close (loop for i from (+ position 2) below end
-                                        do (cond ((char= (char source i) #\\)
-                                                  (incf i))
-                                                 ((char= (char source i) #\])
-                                                  (return i))))))
-                       (unless close
-                         (return-from rewrite-for-byte-engine nil))
-                       (let ((class (rewrite-class
-                                     (subseq source (1+ position) close))))
-                         (unless class
-                           (return-from rewrite-for-byte-engine nil))
-                         (write-string class out))
-                       (setf position (1+ close))))
-                    (#\.
-                     (write-string (class-text (list #\Newline #\Return
-                                                     (code-char #x2028)
-                                                     (code-char #x2029))
-                                               :negated t)
-                                   out)
-                     (incf position))
-                    (t
-                     (case character
-                       (#\( (incf depth))
-                       (#\) (decf depth))
-                       (#\| (when (and (zerop depth)
-                                       (or start-anchored end-anchored))
-                              (return-from rewrite-for-byte-engine nil))))
-                     (write-char character out)
-                     (incf position))))))
-     start-anchored
-     end-anchored)))
+(defstruct (pattern (:constructor %make-pattern (source engine function simple))
+                    (:copier nil))
+  "A compiled regular expression; see COMPILE-PATTERN."
+  source
+  engine     ; the pattern of the byte engine, or NIL
+  function   ; when ENGINE is NIL: bytes, start, end -> true for a match
+  simple)    ; the SIMPLE-PATTERN with a plain form, or NIL
 
-(defun byte-engine-form (source strings start end)
+(setf (documentation 'pattern-source 'function)
+      "The source of the compiled pattern, a string."
+      (documentation 'pattern-p 'function)
+      "True for a pattern made by COMPILE-PATTERN.")
+
+(defun compile-pattern (source)
+  "The compiled pattern for SOURCE, a regular expression in the dialect
+of ECMA-262 with its Unicode flag. A pattern is found anywhere in its
+subject unless it carries anchors. Signals PATTERN-REFUSED when SOURCE
+is malformed or cannot be matched in time linear in the subject and
+*SECOND-PATTERN-ENGINE* does not take it either."
+  (let ((simple (let ((simple (parse-simple-pattern source)))
+                  (and simple
+                       (simple-pattern-form simple 'strings 'start 'end)
+                       simple))))
+    (handler-case
+        (%make-pattern source (trex:pattern source :syntax :ecma-262) nil
+                       simple)
+      (error (condition)
+        (let ((function
+                (or (and simple
+                         (not (typep condition 'trex:regex-syntax-error))
+                         (compile-validator
+                          `(lambda (strings start end)
+                             (declare (type octets strings)
+                                      (type offset start end)
+                                      (ignorable strings start end)
+                                      (optimize (speed 3) (safety 0)))
+                             ,(simple-pattern-form simple 'strings 'start
+                                                   'end))))
+                    (and *second-pattern-engine*
+                         (funcall *second-pattern-engine* source)))))
+          (if function
+              (%make-pattern source nil function nil)
+              (error 'pattern-refused :source source
+                                      :reason (princ-to-string condition))))))))
+
+(defun pattern-matches-p (pattern subject &key (start 0) end)
+  "True when PATTERN, made by COMPILE-PATTERN, matches in SUBJECT
+between START and END. SUBJECT is a vector of UTF-8 bytes, which is
+matched in place without allocation, or a string."
+  (let ((engine (pattern-engine pattern)))
+    (if engine
+        (trex:matches-p engine subject :start start :end end)
+        (multiple-value-bind (octets start end)
+            (etypecase subject
+              (octets (values subject start (or end (length subject))))
+              (string (let ((octets (utf-8-octets (subseq subject start end))))
+                        (values octets 0 (length octets)))))
+          (and (funcall (the function (pattern-function pattern))
+                        octets start end)
+               t)))))
+
+(defparameter *native-pattern-limit* 1000
+  "The largest transition table for which the native tier of the byte
+engine is requested.")
+
+(defun automaton-size (engine)
+  "The number of entries in the transition table of the byte engine's
+pattern ENGINE."
+  ;; the engine exports no measure of a pattern's size
+  (length (trex::dfa-table (trex::pattern-dfa engine))))
+
+(defun pattern-form (pattern strings start end)
   "A form that is true when the UTF-8 bytes of the buffer STRINGS
-between START and END contain a match of the ECMA-262 regular
-expression SOURCE, decided by the byte engine; NIL when the engine does
-not take the pattern."
-  (multiple-value-bind (rewritten start-anchored end-anchored)
-      (rewrite-for-byte-engine source)
-    (when (and rewritten (or start-anchored (not end-anchored)))
-      (let ((pattern (handler-case (trex:pattern rewritten :native t)
-                       (error () nil))))
-        (when pattern
-          `(and (,(cond (end-anchored 'trex:fullmatch-p)
-                        (start-anchored 'trex:match-length)
-                        (t 'trex:match-start))
-                 ,pattern ,strings :start ,start :end ,end)
-                t))))))
-
-(defun pattern-form (source strings start end)
-  "A form that is true when the UTF-8 bytes of the buffer STRINGS
-between START and END contain a match of the ECMA-262 regular
-expression SOURCE, as plain code or through the byte engine; NIL when
-neither takes the pattern. STRINGS, START and END are variables."
-  (or (let ((simple (parse-simple-pattern source)))
-        (and simple (simple-pattern-form simple strings start end)))
-      (byte-engine-form source strings start end)))
+between START and END contain a match of PATTERN, made by
+COMPILE-PATTERN. STRINGS, START and END are variables."
+  (let ((simple (pattern-simple pattern))
+        (engine (pattern-engine pattern)))
+    (cond (simple (simple-pattern-form simple strings start end))
+          (engine
+           (when (<= (automaton-size engine) *native-pattern-limit*)
+             (trex:pattern (pattern-source pattern) :syntax :ecma-262
+                                                    :native t))
+           `(trex:matches-p ,engine ,strings :start ,start :end ,end))
+          (t `(and (funcall (the function ,(pattern-function pattern))
+                            ,strings ,start ,end)
+                   t)))))

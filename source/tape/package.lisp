@@ -34,6 +34,7 @@
    #:string-range
    #:load-8 #:load-16 #:load-32 #:load-64
    #:count-code-points
+   #:string-value
    ;; names
    #:utf-8-octets
    #:octets=-form
@@ -42,11 +43,18 @@
    #:name-case-form
    #:name-case
    #:string-word=
+   #:find-member
+   #:find-constant-member
    ;; patterns
    #:simple-pattern
    #:parse-simple-pattern
    #:simple-pattern-form
+   #:pattern #:pattern-p #:pattern-source
+   #:compile-pattern
+   #:pattern-matches-p
    #:pattern-form
+   #:pattern-refused #:pattern-refused-source #:pattern-refused-reason
+   #:*second-pattern-engine*
    ;; numbers
    #:signed-value
    #:unsigned-value
@@ -62,4 +70,5 @@
    #:exact-multiple-p
    #:exact-member-p
    #:double-bracket
-   #:integral-number-p))
+   #:integral-number-p
+   #:value-type))

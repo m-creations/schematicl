@@ -11,7 +11,8 @@ Draft 4, Draft 6, Draft 7, 2019-09 and 2020-12. No release yet.
 ## Requirements
 
 - SBCL on x86-64 with AVX2
-- jaysimd, tyrannosaurus-regex, cl-ppcre
+- jaysimd, tyrannosaurus-regex
+- cl-ppcre, for the tests only
 
 ## Use
 
@@ -36,6 +37,11 @@ What to know:
 - Numbers are compared by the exact value of their literals: `1.0` is
   an integer and equals `1`, and `multipleOf` is exact for decimals.
 - An object with a repeated member name is checked at every occurrence.
+- Every pattern is matched in time linear in the string. A pattern
+  that cannot be matched so (a backreference, lookaround, a lazy
+  quantifier) makes `compile-schema` signal `schema-error`. To have
+  such patterns matched by an engine of your choice, bind
+  `schematicl-tape:*second-pattern-engine*`.
 - `compile-schema` signals `schema-error` for a schema it cannot
   compile. `validate` signals `recursion-limit-exceeded` when a schema
   refers to itself without descending into the instance.
