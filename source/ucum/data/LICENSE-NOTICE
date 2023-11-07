@@ -1,0 +1,47 @@
+UCUM copyright notice and licence
+=================================
+
+`ucum-essence.xml` in this directory is the Unified Code for Units of
+Measure (UCUM) essence file, reproduced verbatim.
+
+Copyright notice
+----------------
+
+The Unified Code for Units of Measure (UCUM), also known as the "UCUM
+Specification", is copyright (c) 1999-2024, Regenstrief Institute, Inc.
+All rights reserved.
+
+Licence
+-------
+
+This material is distributed under the UCUM Copyright Notice and
+License, version 1.1 (June 2024). The full text is published at
+
+    https://ucum.org/license
+
+Disclaimer of warranty
+----------------------
+
+Section 7 of that licence disclaims all warranties: unless required by
+applicable law or agreed to in writing, the Licensor provides the Work
+(and each Contributor provides its Contributions) on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+implied, including, without limitation, any warranties or conditions of
+TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A PARTICULAR
+PURPOSE. You are solely responsible for determining the appropriateness
+of using or redistributing the Work and assume any risks associated
+with Your exercise of permissions under the licence.
+
+Provenance
+----------
+
+- Version: 2.2, revision date 2024-06-17 (the `version` and
+  `revision-date` attributes of the file's root element).
+- Source: https://github.com/ucum-org/ucum, `ucum-essence.xml` on
+  `main`; the release is announced at https://ucum.org/docs/artifacts.
+- Vendored: 2026-09-04, verbatim - the content was not altered, and
+  under the licence conditions it may not be.
+
+`tools/generate-ucum-data.lisp` converts this file once into
+`source/ucum/data.lisp`, the committed Lisp form the engine loads.
+Nothing reads the XML at runtime.

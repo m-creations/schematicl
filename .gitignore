@@ -1,5 +1,4 @@
 *.fasl
 *~
 .#*
-/vendor/JSON-Schema-Test-Suite/
-/vendor/fhir-r4/
+/vendor/
