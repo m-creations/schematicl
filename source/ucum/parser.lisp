@@ -3,8 +3,10 @@
 (in-package #:schematicl-ucum)
 
 (define-condition ucum-error (error)
-  ((message :initarg :message :reader ucum-error-message)
-   (source :initarg :source :initform nil :reader ucum-error-source))
+  ((message :initarg :message :reader ucum-error-message
+            :documentation "What is wrong, as a string.")
+   (source :initarg :source :initform nil :reader ucum-error-source
+           :documentation "The unit string, or NIL."))
   (:documentation "A string is no UCUM term, or its units do not permit the operation.")
   (:report (lambda (condition stream)
              (format stream "~A~@[ (in ~S)~]"
