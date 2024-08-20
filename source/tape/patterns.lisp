@@ -332,15 +332,9 @@ matched in place without allocation, or a string."
                         octets start end)
                t)))))
 
-(defparameter *native-pattern-limit* 1000
+(defparameter *native-pattern-limit* 2000
   "The largest transition table for which the native tier of the byte
 engine is requested.")
-
-(defun automaton-size (engine)
-  "The number of entries in the transition table of the byte engine's
-pattern ENGINE."
-  ;; the engine exports no measure of a pattern's size
-  (length (trex::dfa-table (trex::pattern-dfa engine))))
 
 (defun pattern-form (pattern strings start end)
   "A form that is true when the UTF-8 bytes of the buffer STRINGS
@@ -350,7 +344,7 @@ COMPILE-PATTERN. STRINGS, START and END are variables."
         (engine (pattern-engine pattern)))
     (cond (simple (simple-pattern-form simple strings start end))
           (engine
-           (when (<= (automaton-size engine) *native-pattern-limit*)
+           (when (<= (trex:pattern-size engine) *native-pattern-limit*)
              (trex:pattern (pattern-source pattern) :syntax :ecma-262
                                                     :native t))
            `(trex:matches-p ,engine ,strings :start ,start :end ,end))
