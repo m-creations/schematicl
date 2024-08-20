@@ -56,6 +56,19 @@ What to know:
 The first command fetches the official JSON Schema Test Suite at a pinned
 commit into `vendor/`. The tests need hu.dwim.stefil.
 
+## Further systems
+
+Four systems for HL7 FHIR build on the lower system `schematicl-tape`:
+
+| System | Content | Tests |
+|---|---|---|
+| `schematicl-ucum` | Unified Code for Units of Measure: parser, conversion, unit algebra | `script/fetch-ucum-tests.sh` |
+| `schematicl-fhirpath` | FHIRPath with the model of FHIR release 4 | fixtures not yet fetched by a script |
+| `schematicl-fhirprofile` | Validation of resources against FHIR release 4 and profiles, interpreted and compiled | `test/profiles/`, FHIR packages in `vendor/fhir/packages/` |
+| `schematicl-cql` | A subset of the Clinical Quality Language | `script/fetch-cql-tests.sh` |
+
+Each has a test system of its name: `(asdf:test-system "schematicl-ucum")`.
+
 ## Benchmark
 
     script/benchmark.sh
