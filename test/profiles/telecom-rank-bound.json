@@ -1,0 +1,6 @@
+{"resourceType": "StructureDefinition", "name": "TelecomRankBound",
+ "type": "Patient", "derivation": "constraint",
+ "_comment": "A minValue[x] two levels down, on the positiveInt Patient.telecom.rank. patient-example ranks a telecom 1, which is below it.",
+ "differential": {"element": [
+   {"id": "Patient.telecom.rank", "path": "Patient.telecom.rank",
+    "minValuePositiveInt": 2}]}}

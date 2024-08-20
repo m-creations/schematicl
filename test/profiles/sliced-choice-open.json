@@ -1,0 +1,15 @@
+{"resourceType": "StructureDefinition", "name": "SlicedChoiceOpen",
+ "type": "Observation", "derivation": "constraint",
+ "_comment": "The same slicing left open, with a second type allowed on the sliced element. The Quantity slice carries a pattern rather than a fixed value; an observation written as valueString is not in that slice and must not be asked about its code.",
+ "differential": {"element": [
+   {"id": "Observation.value[x]", "path": "Observation.value[x]",
+    "slicing": {"discriminator": [{"type": "type", "path": "$this"}],
+                "rules": "open"},
+    "min": 0, "max": "1", "type": [{"code": "Quantity"}, {"code": "string"}]},
+   {"id": "Observation.value[x]:valueQuantity", "path": "Observation.value[x]",
+    "sliceName": "valueQuantity", "min": 0, "max": "1",
+    "type": [{"code": "Quantity"}]},
+   {"id": "Observation.value[x]:valueQuantity.code",
+    "path": "Observation.value[x].code",
+    "min": 1, "max": "1", "type": [{"code": "code"}],
+    "patternCode": "mm[Hg]"}]}}

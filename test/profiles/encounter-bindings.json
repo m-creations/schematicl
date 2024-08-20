@@ -1,0 +1,16 @@
+{"resourceType": "StructureDefinition", "name": "SiteEncounterBindings",
+ "type": "Encounter", "derivation": "constraint",
+ "_comment": "Bindings a profile declares where the base model has none: R4 binds Encounter.type, priority and serviceType at example strength, which the model does not record. The US Core shape of the parity audit's T2b. The required binding carries a |version the loader must strip, since the membership question is asked with the unversioned canonical.",
+ "differential": {"element": [
+   {"id": "Encounter.type", "path": "Encounter.type",
+    "binding": {"strength": "required",
+                "valueSet": "http://example.org/ValueSet/site-encounter-type|1.0.0"}},
+   {"id": "Encounter.priority", "path": "Encounter.priority",
+    "binding": {"strength": "extensible",
+                "valueSet": "http://example.org/ValueSet/site-priority"}},
+   {"id": "Encounter.serviceType", "path": "Encounter.serviceType",
+    "binding": {"strength": "required",
+                "valueSet": "http://example.org/ValueSet/nowhere"}},
+   {"id": "Encounter.length", "path": "Encounter.length",
+    "binding": {"strength": "required",
+                "valueSet": "http://example.org/ValueSet/site-encounter-type"}}]}}

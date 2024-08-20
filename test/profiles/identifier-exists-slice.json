@@ -1,0 +1,9 @@
+{"resourceType": "StructureDefinition", "name": "ExistsSlicedIdentifier",
+ "type": "Patient", "derivation": "constraint",
+ "_comment": "An exists discriminator: the slice needs no matcher of its own, so the machinery decides membership without one and the maximum is enforceable.",
+ "differential": {"element": [
+   {"id": "Patient.identifier", "path": "Patient.identifier",
+    "slicing": {"discriminator": [{"type": "exists", "path": "period"}],
+                "rules": "closed"}},
+   {"id": "Patient.identifier:dated", "path": "Patient.identifier",
+    "sliceName": "dated", "min": 0, "max": "1"}]}}

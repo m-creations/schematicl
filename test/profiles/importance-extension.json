@@ -1,0 +1,11 @@
+{"resourceType": "StructureDefinition", "name": "ImportanceExtension",
+ "type": "Patient", "derivation": "constraint",
+ "differential": {"element": [
+   {"id": "Patient.extension", "path": "Patient.extension",
+    "slicing": {"discriminator": [{"type": "value", "path": "url"}],
+                "rules": "closed"}},
+   {"id": "Patient.extension:importance", "path": "Patient.extension",
+    "sliceName": "importance", "min": 1, "max": "1"},
+   {"id": "Patient.extension:importance.url",
+    "path": "Patient.extension.url",
+    "fixedUri": "http://example.org/importance"}]}}

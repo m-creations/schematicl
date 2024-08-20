@@ -1,0 +1,14 @@
+{"resourceType": "StructureDefinition", "name": "SlicedTypeBinding",
+ "type": "Encounter", "derivation": "constraint",
+ "_comment": "The binding on the sliced element applies to every item of it; the binding on the slice applies to the items the discriminators put in that slice, and to no other. Nothing is in http://example.org/ValueSet/nothing-passes, so an item landing in the slice can only fail it, while an item on another system is not in the slice and answers to the sliced element's binding alone.",
+ "differential": {"element": [
+   {"id": "Encounter.type", "path": "Encounter.type",
+    "slicing": {"discriminator": [{"type": "pattern", "path": "$this"}],
+                "rules": "open"},
+    "binding": {"strength": "required",
+                "valueSet": "http://example.org/ValueSet/site-encounter-type"}},
+   {"id": "Encounter.type:primary", "path": "Encounter.type",
+    "sliceName": "primary", "min": 0, "max": "*",
+    "patternCodeableConcept": {"coding": [{"system": "http://example.org/site-codes"}]},
+    "binding": {"strength": "required",
+                "valueSet": "http://example.org/ValueSet/nothing-passes"}}]}}

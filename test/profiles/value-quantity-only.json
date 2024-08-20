@@ -1,0 +1,5 @@
+{"resourceType": "StructureDefinition", "name": "ValueQuantityOnly",
+ "type": "Observation", "derivation": "constraint",
+ "differential": {"element": [
+   {"id": "Observation.value[x]", "path": "Observation.value[x]",
+    "type": [{"code": "Quantity"}]}]}}

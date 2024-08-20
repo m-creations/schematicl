@@ -1,0 +1,7 @@
+{"resourceType": "StructureDefinition", "name": "DateBounds",
+ "type": "Patient", "derivation": "constraint",
+ "differential": {"element": [
+   {"id": "Patient.birthDate", "path": "Patient.birthDate",
+    "minValueDate": "1900-01-01", "maxValueDate": "2000-01-01"},
+   {"id": "Patient.deceased[x]", "path": "Patient.deceased[x]",
+    "minValueDateTime": "1950-01-01T00:00:00Z"}]}}

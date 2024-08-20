@@ -1,0 +1,5 @@
+{"resourceType": "StructureDefinition", "name": "IntegerBounds",
+ "type": "Observation", "derivation": "constraint",
+ "differential": {"element": [
+   {"id": "Observation.value[x]", "path": "Observation.value[x]",
+    "minValueInteger": 5, "maxValueInteger": 10}]}}

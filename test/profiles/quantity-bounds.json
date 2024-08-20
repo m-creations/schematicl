@@ -1,0 +1,8 @@
+{"resourceType": "StructureDefinition", "name": "QuantityBounds",
+ "type": "Observation", "derivation": "constraint",
+ "differential": {"element": [
+   {"id": "Observation.value[x]", "path": "Observation.value[x]",
+    "minValueQuantity": {"value": 1, "code": "g",
+                         "system": "http://unitsofmeasure.org"},
+    "maxValueQuantity": {"value": 200, "code": "g",
+                         "system": "http://unitsofmeasure.org"}}]}}

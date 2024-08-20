@@ -1,0 +1,5 @@
+{"resourceType": "StructureDefinition", "name": "LoincCoded",
+ "type": "Observation", "derivation": "constraint",
+ "differential": {"element": [
+   {"id": "Observation.code", "path": "Observation.code",
+    "patternCodeableConcept": {"coding": [{"system": "http://loinc.org"}]}}]}}

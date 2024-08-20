@@ -1,0 +1,54 @@
+{
+  "resourceType": "StructureDefinition",
+  "id": "contained-performer",
+  "url": "http://example.org/StructureDefinition/contained-performer",
+  "name": "ContainedPerformer",
+  "status": "draft",
+  "kind": "resource",
+  "abstract": false,
+  "type": "Observation",
+  "baseDefinition": "http://hl7.org/fhir/StructureDefinition/Observation",
+  "derivation": "constraint",
+  "differential": {
+    "element": [
+      {
+        "id": "Observation.subject",
+        "path": "Observation.subject",
+        "type": [
+          {
+            "code": "Reference",
+            "targetProfile": [
+              "http://hl7.org/fhir/StructureDefinition/Patient"
+            ],
+            "profile": [
+              "http://example.org/StructureDefinition/checked-reference"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "Observation.performer",
+        "path": "Observation.performer",
+        "slicing": {
+          "discriminator": [
+            { "type": "value", "path": "type" },
+            { "type": "exists", "path": "resolve()" }
+          ],
+          "rules": "open"
+        }
+      },
+      {
+        "id": "Observation.performer:practitioner",
+        "path": "Observation.performer",
+        "sliceName": "practitioner",
+        "min": 1,
+        "max": "*"
+      },
+      {
+        "id": "Observation.performer:practitioner.type",
+        "path": "Observation.performer.type",
+        "fixedUri": "Practitioner"
+      }
+    ]
+  }
+}

@@ -1,0 +1,5 @@
+{"resourceType": "StructureDefinition", "name": "DecimalBounds",
+ "type": "Media", "derivation": "constraint",
+ "differential": {"element": [
+   {"id": "Media.duration", "path": "Media.duration",
+    "minValueDecimal": 1.5, "maxValueDecimal": 10.25}]}}

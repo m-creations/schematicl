@@ -1,0 +1,7 @@
+{"resourceType": "StructureDefinition", "name": "NamedNames",
+ "type": "Patient", "derivation": "constraint",
+ "differential": {"element": [
+   {"id": "Patient.name", "path": "Patient.name",
+    "constraint": [{"key": "tst-1", "severity": "error",
+                    "expression": "family.exists() or given.exists()",
+                    "human": "a name needs a family or a given part"}]}]}}

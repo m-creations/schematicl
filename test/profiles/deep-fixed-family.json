@@ -1,0 +1,6 @@
+{"resourceType": "StructureDefinition", "name": "DeepFixedFamily",
+ "type": "Patient", "derivation": "constraint",
+ "_comment": "A plain fixedString two levels down. Nothing about it is unusual except its depth: this is the case that pinned the compiled tier's depth-1 overlay ceiling, where the interpreted walker rejected patient-example and the compiled one accepted it.",
+ "differential": {"element": [
+   {"id": "Patient.name.family", "path": "Patient.name.family",
+    "fixedString": "Chalmers"}]}}

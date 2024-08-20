@@ -1,0 +1,28 @@
+{
+  "resourceType": "StructureDefinition",
+  "id": "medication-choice",
+  "url": "http://example.org/StructureDefinition/medication-choice",
+  "name": "MedicationChoice",
+  "status": "draft",
+  "kind": "resource",
+  "abstract": false,
+  "type": "MedicationRequest",
+  "baseDefinition": "http://hl7.org/fhir/StructureDefinition/MedicationRequest",
+  "derivation": "constraint",
+  "differential": {
+    "element": [
+      {
+        "id": "MedicationRequest.medication[x]",
+        "path": "MedicationRequest.medication[x]",
+        "type": [
+          {
+            "code": "Reference",
+            "targetProfile": [
+              "http://example.org/StructureDefinition/dispensed-medication"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

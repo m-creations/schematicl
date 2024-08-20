@@ -1,0 +1,12 @@
+{"resourceType": "StructureDefinition", "name": "PatternSlicedIdentifier",
+ "type": "Patient", "derivation": "constraint",
+ "_comment": "A $this pattern discriminator: the slice root carries the pattern itself, no child element does. Closed and min 1, so a non-matching identifier fails both rules. The slice root also re-slices, which must leave the outer slicing's own discriminator and rules alone.",
+ "differential": {"element": [
+   {"id": "Patient.identifier", "path": "Patient.identifier",
+    "slicing": {"discriminator": [{"type": "pattern", "path": "$this"}],
+                "rules": "closed"}},
+   {"id": "Patient.identifier:mr", "path": "Patient.identifier",
+    "sliceName": "mr", "min": 1, "max": "*",
+    "patternIdentifier": {"system": "urn:oid:1.2.36.146.595.217.0.1"},
+    "slicing": {"discriminator": [{"type": "value", "path": "use"}],
+                "rules": "open"}}]}}

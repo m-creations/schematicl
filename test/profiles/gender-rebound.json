@@ -1,0 +1,7 @@
+{"resourceType": "StructureDefinition", "name": "GenderRebound",
+ "type": "Patient", "derivation": "constraint",
+ "_comment": "A profile binding on an element the base model already binds: the profile's value set replaces the base's, so a code the base set holds and this one does not is a finding. FHIR only lets a derived profile narrow here; the loader applies what the profile says rather than policing the author.",
+ "differential": {"element": [
+   {"id": "Patient.gender", "path": "Patient.gender",
+    "binding": {"strength": "required",
+                "valueSet": "http://example.org/ValueSet/site-gender"}}]}}
