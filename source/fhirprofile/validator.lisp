@@ -342,14 +342,29 @@
                                  #.(char-code #\0))))))))
         (<= (digits 8 2) (fhirpath:month-days (digits 0 4) (digits 5 2))))))
 
+(defun anchored (regex)
+  (if (loop with depth = 0
+            with in-class = nil
+            with index = 0
+            while (< index (length regex))
+            do (let ((char (char regex index)))
+                 (cond ((char= char #\\) (incf index))
+                       (in-class (when (char= char #\]) (setf in-class nil)))
+                       ((char= char #\[) (setf in-class t))
+                       ((char= char #\() (incf depth))
+                       ((char= char #\)) (decf depth))
+                       ((and (char= char #\|) (zerop depth)) (return t))))
+               (incf index))
+      (concatenate 'string "^(?:" regex ")$")
+      (concatenate 'string "^" regex "$")))
+
 (defvar *value-patterns* (make-hash-table :test 'equal :synchronized t))
 
 (defun value-pattern (type regex)
   (or (gethash regex *value-patterns*)
       (setf (gethash regex *value-patterns*)
             (handler-case
-                (tape:compile-pattern
-                 (concatenate 'string "^(?:" regex ")$"))
+                (tape:compile-pattern (anchored regex))
               (tape:pattern-refused (condition)
                 (error "The value pattern of the FHIR type ~A cannot be ~
                         matched: ~A"

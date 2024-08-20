@@ -19,6 +19,7 @@
                  (:boolean `(tape:boolean-p ,word))
                  (:number `(tape:number-p ,word))))))))
 
+(declaim (inline tape-jtype))
 (defun tape-jtype (words pos)
   (declare (type tape:words words) (type fixnum pos))
   (if (minusp pos)
@@ -49,7 +50,21 @@
      ,@body))
 
 (defun scan-member (words strings obj-pos key-octets)
-  (tape:find-member words strings obj-pos key-octets))
+  (declare (type tape:words words) (type tape:octets strings key-octets)
+           (type tape:index obj-pos)
+           (optimize speed))
+  (let ((limit (1- (tape:container-end (aref words obj-pos))))
+        (length (length key-octets)))
+    (declare (type tape:index limit))
+    (do ((p (1+ obj-pos) (tape:after words (1+ p))))
+        ((>= p limit) nil)
+      (declare (type tape:index p))
+      (multiple-value-bind (start end) (tape:string-range strings (aref words p))
+        (when (and (= (- end start) length)
+                   (loop for i of-type fixnum from start below end
+                         for j of-type fixnum from 0
+                         always (= (aref strings i) (aref key-octets j))))
+          (return (1+ p)))))))
 
 (defun container-count (words pos)
   (tape:child-count words pos))
@@ -87,6 +102,8 @@
            (declare (ignorable ,elem-pos))
            ,@body)))))
 
+(declaim (inline octets= octets-hash))
+
 (defun octets= (buffer start end octets)
   (declare (type tape:octets buffer octets) (type fixnum start end)
            (optimize speed))
@@ -104,7 +121,7 @@
           do (setf hash (ldb (byte 64 0)
                              (* (logxor hash (aref buffer i))
                                 1099511628211))))
-    hash))
+    (ldb (byte 62 0) hash)))
 
 (defun json-equal (a b)
   (cond ((and (numberp a) (numberp b)) (= a b))
