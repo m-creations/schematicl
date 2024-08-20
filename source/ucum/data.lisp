@@ -2,8 +2,8 @@
 ;;;;
 ;;;; Source: source/ucum/data/ucum-essence.xml, version 2.2 (revision
 ;;;; date 2024-06-17); the Regenstrief copyright notice, licence reference and
-;;;; warranty disclaimer are in source/ucum/data/LICENSE-NOTICE beside
-;;;; it.
+;;;; warranty disclaimer are in LICENCES/ucum-NOTICE, the licence in
+;;;; LICENCES/ucum-LICENSE.md.
 ;;;; Generated: 2026-11-20 by script/generate-ucum-data.lisp.
 ;;;;
 ;;;; Every value is an exact rational. Regenerate rather than edit.
