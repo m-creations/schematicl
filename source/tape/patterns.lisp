@@ -332,6 +332,17 @@ matched in place without allocation, or a string."
                         octets start end)
                t)))))
 
+(defun pattern-single-byte-p (pattern)
+  "True when PATTERN matches only strings of ASCII characters, so that
+a string it matches has as many characters as bytes. NIL also where
+that is not known."
+  (let ((simple (pattern-simple pattern)))
+    (and simple
+         (simple-pattern-start-anchored simple)
+         (simple-pattern-end-anchored simple)
+         (loop for (set) in (simple-pattern-elements simple)
+               never (find 1 set :start 128)))))
+
 (defparameter *native-pattern-limit* 2000
   "The largest transition table for which the native tier of the byte
 engine is requested.")

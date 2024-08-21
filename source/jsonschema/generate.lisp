@@ -136,7 +136,8 @@ on the same value."
   start   ; strings: variables for the range of the bytes
   end
   mode    ; numbers: :SIGNED, :UNSIGNED or :DOUBLE
-  value)  ; numbers: variable with the value in that representation
+  value   ; numbers: variable with the value in that representation
+  single-byte) ; strings: a pattern in force proves bytes are characters
 
 (defun and-forms (forms)
   "A form that is true when all FORMS are, folded where they are
@@ -247,9 +248,22 @@ TYPE, satisfies FORMULA."
   (case formula
     (:pass t)
     (:fail nil)
-    (t (and-forms (mapcar (lambda (check) (emit-check check type env))
-                          (stable-sort (copy-list (rest formula)) #'<
-                                       :key #'check-cost))))))
+    (t (let ((outer (env-single-byte env)))
+         ;; a pattern of this conjunction that only strings of ASCII
+         ;; characters match lets every length check beside or below
+         ;; it compare bytes: where the pattern fails, the conjunction
+         ;; is false whatever those checks answer
+         (setf (env-single-byte env)
+               (or outer
+                   (some (lambda (check)
+                           (and (eq (first check) :pattern)
+                                (tape:pattern-single-byte-p (second check))))
+                         (rest formula))))
+         (unwind-protect
+              (and-forms (mapcar (lambda (check) (emit-check check type env))
+                                 (stable-sort (copy-list (rest formula)) #'<
+                                              :key #'check-cost)))
+           (setf (env-single-byte env) outer))))))
 
 (defun emit-check (check type env)
   (flet ((sub (formula) (emit-formula formula type env)))
@@ -429,21 +443,35 @@ one."
                     `(or ,@(loop for constant in candidates
                                  collect `(= ,value ,constant)))))))))))
 
+(defun count-reaches-form (start end count)
+  "A form that is true when the bytes between START and END hold at
+least COUNT code points, for a COUNT of at least 1."
+  (let ((offset (gensym "OFFSET")) (seen (gensym "SEEN")))
+    `(let ((,seen 0))
+       (declare (type tape:offset ,seen))
+       (loop for ,offset of-type tape:offset from ,start below ,end
+             do (unless (= (logand (tape:load-8 strings ,offset) #xC0) #x80)
+                  (when (= (incf ,seen) ,count) (return t)))
+             finally (return nil)))))
+
 (defun emit-string-check (check env)
   (let ((start (env-start env)) (end (env-end env)))
     (ecase (first check)
       (:min-length
        (let ((minimum (second check)))
-         `(and (>= (- ,end ,start) ,minimum)
-               (or (>= (- ,end ,start) ,(* 4 minimum))
-                   (>= (tape:count-code-points strings ,start ,end)
-                       ,minimum)))))
+         (cond ((zerop minimum) t)
+               ((env-single-byte env) `(>= (- ,end ,start) ,minimum))
+               (t `(and (>= (- ,end ,start) ,minimum)
+                        (or (>= (- ,end ,start) ,(* 4 minimum))
+                            ,(count-reaches-form start end minimum)))))))
       (:max-length
        (let ((maximum (second check)))
-         `(or (<= (- ,end ,start) ,maximum)
-              (and (<= (- ,end ,start) ,(* 4 maximum))
-                   (<= (tape:count-code-points strings ,start ,end)
-                       ,maximum)))))
+         (if (env-single-byte env)
+             `(<= (- ,end ,start) ,maximum)
+             `(or (<= (- ,end ,start) ,maximum)
+                  (and (<= (- ,end ,start) ,(* 4 maximum))
+                       (not ,(count-reaches-form start end
+                                                 (1+ maximum))))))))
       (:pattern
        (tape:pattern-form (second check) 'strings start end))
       (:string-enum

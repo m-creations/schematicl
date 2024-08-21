@@ -52,6 +52,7 @@
    #:pattern #:pattern-p #:pattern-source
    #:compile-pattern
    #:pattern-matches-p
+   #:pattern-single-byte-p
    #:pattern-form
    #:pattern-refused #:pattern-refused-source #:pattern-refused-reason
    #:*second-pattern-engine*

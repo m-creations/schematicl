@@ -261,3 +261,41 @@ returns the numbers of compared valid and invalid verdicts."
     (is (= compared 4500))
     (is (> valid 500))
     (is (> (- compared valid) 500))))
+
+(defparameter *length-schemas*
+  '("{\"minLength\":2}" "{\"maxLength\":2}" "{\"minLength\":1,\"maxLength\":3}"
+    "{\"minLength\":5}" "{\"maxLength\":0}" "{\"maxLength\":7}"
+    "{\"pattern\":\"^[a-z]+$\",\"minLength\":2,\"maxLength\":3}"
+    "{\"pattern\":\"^[a-z]*$\",\"not\":{\"minLength\":2}}"
+    "{\"pattern\":\"^[a-z]*$\",\"anyOf\":[{\"maxLength\":1},{\"minLength\":3}]}"
+    "{\"pattern\":\"^[a-z]*$\",\"if\":{\"minLength\":2},\"then\":{\"maxLength\":2}}"
+    "{\"anyOf\":[{\"pattern\":\"^[a-z]*$\"},{\"minLength\":2}],\"maxLength\":3}"
+    "{\"not\":{\"pattern\":\"^[a-z]*$\"},\"minLength\":2,\"maxLength\":3}"
+    "{\"pattern\":\"^[a-z]\",\"minLength\":2,\"maxLength\":3}"
+    "{\"pattern\":\"[a-z]$\",\"minLength\":2}"
+    "{\"pattern\":\"^é*$\",\"minLength\":2,\"maxLength\":3}"
+    "{\"pattern\":\"^.*$\",\"minLength\":2,\"maxLength\":3}"
+    "{\"pattern\":\"^[a-z]*$\",\"$ref\":\"#/definitions/d\",\"definitions\":{\"d\":{\"minLength\":2}}}"
+    "{\"allOf\":[{\"pattern\":\"^[a-z]*$\"},{\"$ref\":\"#/definitions/d\"}],\"definitions\":{\"d\":{\"maxLength\":2}}}"))
+
+(deftest test-lengths-beside-patterns ()
+  (let ((instances
+          (loop for alphabet in '("a" "é" "日" "😀" "aé" "a😀" "é日")
+                append (loop for length from 0 to 9
+                             collect (let ((string (make-string length)))
+                                       (dotimes (i length string)
+                                         (setf (char string i)
+                                               (char alphabet
+                                                     (mod i (length alphabet)))))))))
+        (compared 0))
+    (dolist (schema *length-schemas*)
+      (let ((validators (engine-validators schema :draft7)))
+        (dolist (instance instances)
+          (let ((verdicts (loop for (nil . validator) in validators
+                                collect (verdict validator
+                                                 (format nil "~s" instance)))))
+            (incf compared)
+            (is (every (lambda (verdict) (eq verdict (first verdicts)))
+                       verdicts)
+                "~a on ~s: ~a" schema instance verdicts)))))
+    (is (> compared 1000))))
