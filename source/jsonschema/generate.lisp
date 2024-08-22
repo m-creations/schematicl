@@ -382,16 +382,41 @@ one."
     (:signed (values (- (expt 2 63)) (1- (expt 2 63))))
     (:unsigned (values (expt 2 63) (1- (expt 2 64))))))
 
+(defun emit-at-bound (kind constant exclusive nearest exact env)
+  "A form that decides the bound for a number whose double is NEAREST,
+the double of CONSTANT; EXACT is the form of the exact comparison."
+  (let ((at (env-at env)))
+    (cond ((zerop constant)
+           `(,(if (eq kind :min)
+                  (if exclusive '> '>=)
+                  (if exclusive '< '<=))
+             (tape:number-sign words strings ,at) 0))
+          ((and (>= (abs nearest) least-positive-normalized-double-float)
+                (<= (or (tape:decimal-digits constant) 16) 15))
+           ;; a short token with this double is the constant itself
+           (let ((short (let ((start (gensym "START")) (end (gensym "END")))
+                          `(multiple-value-bind (,start ,end)
+                               (tape:number-range strings
+                                                  (tape:word words ,at))
+                             (declare (type tape:offset ,start ,end))
+                             (<= (- ,end ,start) 15)))))
+             (if exclusive
+                 `(and (not ,short) ,exact)
+                 `(or ,short ,exact))))
+          (t exact))))
+
 (defun emit-bound (kind constant exclusive env)
   (let ((value (env-value env))
         (exact `(,(if (eq kind :min) 'tape:exact-at-least-p 'tape:exact-at-most-p)
                  words strings ,(env-at env) ,constant ,exclusive)))
     (if (eq (env-mode env) :double)
-        (multiple-value-bind (low high) (tape:double-bracket constant)
-          (cond ((null low) exact)
-                ((eq kind :min)
-                 `(or (> ,value ,high) (and (>= ,value ,low) ,exact)))
-                (t `(or (< ,value ,low) (and (<= ,value ,high) ,exact)))))
+        (let ((nearest (tape:nearest-double constant)))
+          (if (null nearest)
+              exact
+              `(or (,(if (eq kind :min) '> '<) ,value ,nearest)
+                   (and (= ,value ,nearest)
+                        ,(emit-at-bound kind constant exclusive nearest
+                                        exact env)))))
         (multiple-value-bind (lowest highest) (mode-range (env-mode env))
           (if (eq kind :min)
               (let ((threshold (if exclusive
@@ -431,8 +456,16 @@ one."
                (t nil))))
       (:number-enum
        (if (eq mode :double)
-           `(tape:exact-member-p words strings ,at
-                                 ,(coerce (rest check) 'simple-vector))
+           (let ((doubles (mapcar #'tape:nearest-double (rest check)))
+                 (exact `(tape:exact-member-p
+                          words strings ,at
+                          ,(coerce (rest check) 'simple-vector))))
+             ;; a literal equal to a constant has the constant's double
+             (if (member nil doubles)
+                 exact
+                 `(and (or ,@(loop for double in (remove-duplicates doubles)
+                                   collect `(= ,value ,double)))
+                       ,exact)))
            (multiple-value-bind (lowest highest) (mode-range mode)
              (let ((candidates (remove-if-not
                                 (lambda (constant)

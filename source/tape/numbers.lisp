@@ -221,3 +221,48 @@ range of doubles."
                       low
                       (double-neighbour low 1))))
         (values low (if (zerop high) 0d0 high))))))
+
+(defun nearest-double (constant)
+  "The double nearest to the rational CONSTANT, a tie going to the
+double with the even mantissa; NIL when CONSTANT lies beyond the range
+of doubles."
+  (multiple-value-bind (low high) (double-bracket constant)
+    (cond ((null low) nil)
+          ((= low high) low)
+          (t (let ((below (- constant (rational low)))
+                   (above (- (rational high) constant)))
+               (cond ((< below above) low)
+                     ((> below above) high)
+                     ((evenp (sb-kernel:double-float-low-bits low)) low)
+                     (t high)))))))
+
+(defun decimal-digits (constant)
+  "The number of significant decimal digits of the rational CONSTANT,
+or NIL when it has no finite decimal expansion."
+  (let ((denominator (denominator constant))
+        (digits (abs (numerator constant))))
+    (loop while (evenp denominator)
+          do (setf denominator (/ denominator 2) digits (* digits 5)))
+    (loop while (zerop (rem denominator 5))
+          do (setf denominator (/ denominator 5) digits (* digits 2)))
+    (when (= denominator 1)
+      (loop while (and (plusp digits) (zerop (rem digits 10)))
+            do (setf digits (/ digits 10)))
+      (length (princ-to-string digits)))))
+
+(defun number-sign (words strings index)
+  "-1, 0 or 1 as the number at INDEX is negative, zero or positive,
+read from its token: exact also for a literal that is too small for a
+double. It allocates nothing."
+  (declare (type words words) (type octets strings) (type index index)
+           (optimize (speed 3) (safety 0)))
+  (multiple-value-bind (start end) (number-range strings (aref words index))
+    (declare (type offset start end))
+    (let ((negative (= (aref strings start) (char-code #\-))))
+      (loop for i of-type offset from (if negative (1+ start) start) below end
+            do (let ((byte (aref strings i)))
+                 (cond ((<= (char-code #\1) byte (char-code #\9))
+                        (return (if negative -1 1)))
+                       ((or (= byte (char-code #\e)) (= byte (char-code #\E)))
+                        (return 0))))
+            finally (return 0)))))

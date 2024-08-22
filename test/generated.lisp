@@ -299,3 +299,52 @@ returns the numbers of compared valid and invalid verdicts."
                        verdicts)
                 "~a on ~s: ~a" schema instance verdicts)))))
     (is (> compared 1000))))
+
+(defparameter *bound-cases*
+  ;; a bound and tokens around it
+  '(("0" "0" "-0" "0.0" "-0.0" "0e9" "1e-400" "-1e-400" "1e-5000" "-1e-5000"
+     "0.000000000000000000000000000001" "-0.000000000000000000000000000001"
+     "5e-324" "-5e-324" "1" "-1" "0.00000000000000000000")
+    ("0.1" "0.1" "0.10" "1e-1" "0.1000000000000" "0.10000000000000000"
+     "0.1000000000000000055511151231257827" "0.10000000000000001"
+     "0.09999999999999999" "0.1000000000000000000000001"
+     "0.0999999999999999999999999" "0.2" "0" "100000000000000e-15")
+    ("1.5" "1.5" "1.50" "15e-1" "1.5000000000000000000001"
+     "1.4999999999999999999999" "1.500000000000000" "2" "1")
+    ("123456789012345.6" "123456789012345.6" "123456789012345.60"
+     "123456789012345.59" "123456789012345.61" "123456789012345.6000000001")
+    ("0.1000000000000000055511151231257827" "0.1" "0.10000000000000001"
+     "0.1000000000000000055511151231257827"
+     "0.1000000000000000055511151231257828")
+    ("2.2250738585072014e-308" "2.2250738585072014e-308" "2.225073858507201e-308"
+     "2.2250738585072015e-308")
+    ("5e-324" "5e-324" "4e-324" "3e-324" "2e-324" "0" "1e-323")
+    ("9007199254740993" "9007199254740993" "9007199254740992.0"
+     "9007199254740993.0" "9007199254740994.0" "9.007199254740993e15")
+    ("1.7976931348623157e308" "1.7976931348623157e308" "1e308"
+     "1.7976931348623158e308" "0")
+    ("-2.5" "-2.5" "-2.50" "-2.4999999999999999999" "-2.5000000000000000001"
+     "-25e-1" "-3" "-2")))
+
+(deftest test-numbers-at-a-bound ()
+  (let ((compared 0) (valid 0))
+    (loop for (bound . tokens) in *bound-cases*
+          do (dolist (schema
+                      (append
+                       (loop for keyword in '("minimum" "maximum"
+                                              "exclusiveMinimum"
+                                              "exclusiveMaximum")
+                             collect (format nil "{~s:~a}" keyword bound))
+                       (list (format nil "{\"enum\":[~a,7,\"x\"]}" bound)
+                             (format nil "{\"const\":~a}" bound))))
+               (let ((validators (engine-validators schema :draft7)))
+                 (dolist (token tokens)
+                   (let ((verdicts (loop for (nil . validator) in validators
+                                         collect (verdict validator token))))
+                     (incf compared)
+                     (when (first verdicts) (incf valid))
+                     (is (every (lambda (verdict) (eq verdict (first verdicts)))
+                                verdicts)
+                         "~a on ~a: ~a" schema token verdicts))))))
+    (is (> compared 400))
+    (is (< 100 valid (- compared 100)))))

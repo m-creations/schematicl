@@ -71,5 +71,8 @@
    #:exact-multiple-p
    #:exact-member-p
    #:double-bracket
+   #:nearest-double
+   #:decimal-digits
+   #:number-sign
    #:integral-number-p
    #:value-type))

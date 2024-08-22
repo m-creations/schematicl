@@ -190,3 +190,70 @@
       (is (equal '(:null :boolean :boolean :integer :integer :integer :number
                    :integer :integer :string :array :object)
                  (reverse types))))))
+
+(defun tape-number (token)
+  "The value the tape holds for TOKEN, as a rational."
+  (let* ((tape (jaysimd:build-tape (format nil "[~a]" token)))
+         (words (jaysimd:tape-words tape))
+         (tag (tape:tag (tape:word words 2))))
+    (cond ((= tag tape:+double+) (rational (tape:double-value words 2)))
+          ((= tag tape:+signed+) (tape:signed-value words 2))
+          (t (tape:unsigned-value words 2)))))
+
+(defun exact-token-value (token)
+  (let ((octets (tape:utf-8-octets token)))
+    (tape:read-exact-number octets 0 (length octets))))
+
+(deftest test-parser-rounds-to-nearest ()
+  (let ((*random-state* (sb-ext:seed-random-state 23))
+        (compared 0))
+    (flet ((check (token)
+             (let* ((exact (exact-token-value token))
+                    (nearest (and (rationalp exact)
+                                  (tape:nearest-double exact))))
+               (when (and nearest
+                          ;; an integer token may be held as an integer
+                          (or (find #\. token) (find #\e token)))
+                 (incf compared)
+                 (is (= (rational nearest) (tape-number token))
+                     "~a is held as ~a, nearest is ~a" token
+                     (tape-number token) nearest)))))
+      (dotimes (i 20000)
+        (check (format nil "~:[~;-~]~d.~de~d" (zerop (random 2))
+                       (random 10)
+                       (random (expt 10 (1+ (random 29))))
+                       (- (random 630) 320))))
+      ;; midpoints: (2m+1) * 2^(e-1) written as a decimal, and the
+      ;; tokens one unit of the last digit below and above
+      (dotimes (i 3000)
+        (let* ((exponent (- (random 110) 110))
+               (odd (1+ (* 2 (+ (expt 2 52) (random (expt 2 52))))))
+               (scale (- 1 exponent))
+               (digits (* odd (expt 5 scale))))
+          (dolist (delta '(-1 0 1))
+            (check (format nil "~de-~d" (+ digits delta) scale))))))
+    (is (> compared 25000))))
+
+(deftest test-nearest-double ()
+  (is (= 0.1d0 (tape:nearest-double 1/10)))
+  (is (= 0d0 (tape:nearest-double 0)))
+  (is (= 1d0 (tape:nearest-double 1)))
+  (is (= 0d0 (tape:nearest-double (expt 10 -400))))
+  (is (null (tape:nearest-double (expt 10 400))))
+  ;; a tie goes to the even mantissa
+  (is (= 1d0 (tape:nearest-double (+ 1 (expt 2 -53)))))
+  (is (= (+ 1d0 (scale-float 1d0 -51))
+         (tape:nearest-double (+ 1 (* 3 (expt 2 -53))))))
+  (is (eql 1 (tape:decimal-digits 0)))
+  (is (eql 2 (tape:decimal-digits 1/4)))
+  (is (eql 1 (tape:decimal-digits 5000)))
+  (is (eql 16 (tape:decimal-digits 1234567890123456/10)))
+  (is (null (tape:decimal-digits 1/3))))
+
+(deftest test-number-sign ()
+  (with-tapes (words strings
+               "[0,-0,0.0,-0.0,0e5,-0.000e-3,1e-400,-1e-400,0.0001,-0.0001,7,-7,-0.0e400,10]")
+    (let ((signs '()))
+      (tape:do-elements (element words 1)
+        (push (tape:number-sign words strings element) signs))
+      (is (equal '(0 0 0 0 0 0 1 -1 1 -1 1 -1 0 1) (reverse signs))))))
