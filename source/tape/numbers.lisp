@@ -36,6 +36,10 @@ has no trailing zero."
   (digits 1 :type (integer 1) :read-only t)
   (exponent 0 :type integer :read-only t))
 
+;; a tiny may be a constant of generated code that is kept in a file
+(defmethod make-load-form ((tiny tiny) &optional environment)
+  (make-load-form-saving-slots tiny :environment environment))
+
 (setf (documentation 'tiny-p 'function)
       "True when the argument is a TINY."
       (documentation 'tiny-negative-p 'function)

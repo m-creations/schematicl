@@ -327,4 +327,34 @@ with a target allocated."
     (report "closed (24 properties)" (closed-schema 24))
     (let ((fhir (fhir-file "fhir.schema.json")))
       (when fhir
-        (report "fhir, units on first use" fhir)))))
+        (report "fhir, units on first use" fhir)
+        ;; the first run of the benchmark on a machine writes the cache
+        (let ((cache (merge-pathnames "schematicl-benchmark-fhir.fasl"
+                                      (uiop:temporary-directory))))
+          (report (if (probe-file cache)
+                      "fhir, from its cache"
+                      "fhir, all units into a cache")
+                  fhir :cache cache))
+        (report-interpreted fhir)))))
+
+(defun report-interpreted (schema)
+  "Print the time of a validation that is answered by the interpreter
+because no unit of SCHEMA is compiled."
+  (let ((validator (jsonschema:compile-schema schema
+                                              :missing-units :interpret)))
+    (format t "~&~%~32a ~10a~%" "no unit compiled" "ms")
+    (dolist (example '("patient-example" "observation-example"
+                       "bundle-example"))
+      (let ((document (jaysimd:parse-document
+                       (file-octets (fhir-file (format nil "~a.json"
+                                                       example)))))
+            (fastest nil))
+        (dotimes (repetition 5)
+          (let ((start (get-internal-real-time)))
+            (dotimes (i 200)
+              (jsonschema:validate validator document))
+            (let ((elapsed (- (get-internal-real-time) start)))
+              (setf fastest (if fastest (min fastest elapsed) elapsed)))))
+        (format t "~32a ~10,3f~%" (format nil "fhir/~a" example)
+                (/ (* 1000.0 fastest)
+                   (* 200 internal-time-units-per-second)))))))

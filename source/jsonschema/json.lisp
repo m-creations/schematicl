@@ -7,6 +7,10 @@
   ;; an association list from name to value, in source order
   (members '() :type list :read-only t))
 
+;; an object may be a constant of generated code that is kept in a file
+(defmethod make-load-form ((object json-object) &optional environment)
+  (make-load-form-saving-slots object :environment environment))
+
 (defun member-value (object name)
   "The value of the first member of OBJECT called NAME, or NIL."
   (cdr (assoc name (json-object-members object) :test #'string=)))

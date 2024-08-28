@@ -47,26 +47,54 @@
   "The parsed value of the keyword NAME of NODE, or NIL."
   (cdr (assoc name (node-keywords node) :test #'string=)))
 
+(defvar *input-hashes* :none
+  "A list while a schema is compiled for a cache: (location . hash) of
+every document read, the location NIL for the schema itself.")
+
+(defun hash-text (data)
+  "The MD5 hash of DATA as hexadecimal text. DATA is a vector of bytes,
+a string, or a value tree, which is hashed as it prints."
+  (format nil "~(~{~2,'0x~}~)"
+          (coerce
+           (typecase data
+             ((simple-array (unsigned-byte 8) (*))
+              (sb-md5:md5sum-sequence data))
+             (string (sb-md5:md5sum-string data :external-format :utf-8))
+             (t (sb-md5:md5sum-string
+                 (with-standard-io-syntax (prin1-to-string data))
+                 :external-format :utf-8)))
+           'list)))
+
+(defun note-input (location data)
+  (when (listp *input-hashes*)
+    (push (cons location (hash-text data)) *input-hashes*)))
+
 (defun parse-json (input location)
   "The value tree of INPUT: JSON text as a string or a vector of bytes,
 a pathname, a jaysimd document or a jaysimd tape."
   (handler-case
-      (let ((tape (etypecase input
-                    (jaysimd:tape input)
-                    (jaysimd:document (jaysimd:document-tape input))
-                    (pathname
-                     (with-open-file (stream input
-                                             :element-type '(unsigned-byte 8))
-                       (let ((octets (make-array
-                                      (file-length stream)
-                                      :element-type '(unsigned-byte 8))))
-                         (read-sequence octets stream)
-                         (jaysimd:build-tape octets))))
-                    (string (jaysimd:build-tape input))
-                    ((vector (unsigned-byte 8))
-                     (jaysimd:build-tape
-                      (coerce input '(simple-array (unsigned-byte 8) (*))))))))
-        (read-value (jaysimd:tape-words tape) (jaysimd:tape-strings tape) 1))
+      (flet ((tree (tape)
+               (read-value (jaysimd:tape-words tape)
+                           (jaysimd:tape-strings tape) 1)))
+        (etypecase input
+          (jaysimd:tape
+           (let ((tree (tree input)))
+             (note-input location tree)
+             tree))
+          (jaysimd:document (parse-json (jaysimd:document-tape input) location))
+          (pathname
+           (with-open-file (stream input :element-type '(unsigned-byte 8))
+             (let ((octets (make-array (file-length stream)
+                                       :element-type '(unsigned-byte 8))))
+               (read-sequence octets stream)
+               (parse-json octets location))))
+          (string
+           (note-input location input)
+           (tree (jaysimd:build-tape input)))
+          ((vector (unsigned-byte 8))
+           (let ((octets (coerce input '(simple-array (unsigned-byte 8) (*)))))
+             (note-input location octets)
+             (tree (jaysimd:build-tape octets))))))
     (jaysimd:json-parse-error (condition)
       (schema-error location "The schema is not valid JSON: ~a" condition))))
 

@@ -6,7 +6,7 @@ code that validates documents on the jaysimd tape."
   :author "m-creations GmbH"
   :licence "AGPL-3.0-or-later"
   :version "0.1.0"
-  :depends-on ("schematicl-tape")
+  :depends-on ("schematicl-tape" (:require "sb-md5"))
   :pathname "source/jsonschema"
   :serial t
   :components ((:file "package")
@@ -38,7 +38,8 @@ code that validates documents on the jaysimd tape."
                (:file "interface")
                (:file "suite")
                (:file "generated")
-               (:file "threads"))
+               (:file "threads")
+               (:file "cache"))
   :perform (test-op (op c)
              (uiop:symbol-call '#:schematicl-jsonschema/test '#:run-tests)))
 

@@ -9,6 +9,9 @@
    #:validator
    #:validator-p
    #:validate
+   #:compile-units
+   #:missing-units
+   #:write-units
    #:schema-error
    #:schema-error-message
    #:schema-error-location

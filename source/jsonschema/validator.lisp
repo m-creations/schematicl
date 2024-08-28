@@ -2,11 +2,12 @@
 
 (in-package #:schematicl-jsonschema)
 
-(defstruct (validator (:constructor %make-validator (function))
+(defstruct (validator (:constructor %make-validator (function &optional units))
                       (:copier nil))
   "A compiled schema, made by COMPILE-SCHEMA. It may be used by several
 threads at once."
-  (function (error "missing") :type function :read-only t))
+  (function (error "missing") :type function)
+  (units nil))
 
 (setf (documentation 'validator-p 'function)
       "True when the argument is a compiled validator.")

@@ -7,6 +7,7 @@
    #:validator-declarations
    #:validator-lambda
    #:compile-validator
+   #:compile-validator-file
    ;; types
    #:words
    #:octets
@@ -54,6 +55,7 @@
    #:pattern-matches-p
    #:pattern-single-byte-p
    #:pattern-form
+   #:*native-pattern-limit*
    #:pattern-refused #:pattern-refused-source #:pattern-refused-reason
    #:*second-pattern-engine*
    ;; numbers

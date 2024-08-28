@@ -871,16 +871,226 @@ vector of cells that returns their function objects in order."
        (list ,@(loop for term in terms
                      collect `(function ,(term-name term)))))))
 
-(defun build-units (root functions variant)
-  "A validator function for ROOT whose FUNCTIONS are compiled as several
-units."
+(defstruct (units (:copier nil))
+  cells            ; the functions of all units
+  forms            ; per unit its form, NIL once the unit is compiled
+  indices          ; per unit the cells of its functions
+  depths           ; per unit, for each function: does it take a depth?
+  entry            ; the cell of the root
+  entry-depth      ; does the root take a depth?
+  (lock (sb-thread:make-mutex :name "schema units"))
+  variant
+  propagate        ; compile with constraint propagation?
+  path             ; the cache, or NIL
+  stamp            ; its stamp, a string
+  files            ; per unit the bytes of its compiled file, when PATH
+  root             ; interpreted answer: the schema node of the root
+  report           ; interpreted answer: NIL or the caller's function
+  reported         ; per unit: was it reported?
+  validator)
+
+(declaim (type fixnum **compiled-units**))
+(sb-ext:defglobal **compiled-units** 0
+  "The number of units compiled in this process.")
+
+(defun units-missing (units)
+  "The numbers of the units that are not compiled."
+  (loop for form across (units-forms units)
+        for number from 0
+        when form collect number))
+
+(defun install-unit (units number functions)
+  "Publish the FUNCTIONS of unit NUMBER."
+  (loop for index in (svref (units-indices units) number)
+        for function in functions
+        do (setf (svref (units-cells units) index) function))
+  (setf (svref (units-forms units) number) nil))
+
+(defun entry-function (units)
+  "The function of a validator whose units are all compiled, or compile
+on first use."
+  (let ((cells (units-cells units))
+        (index (units-entry units)))
+    (if (units-entry-depth units)
+        (lambda (words strings at)
+          (funcall (the function (svref cells index)) words strings at 0))
+        (lambda (words strings at)
+          (funcall (the function (svref cells index)) words strings at)))))
+
+(defvar *loading* nil
+  "The units for which a compiled file is being loaded.")
+
+(defun check-stamp (stamp)
+  (unless (equal stamp (units-stamp *loading*))
+    (throw 'stale-cache nil)))
+
+(defun loaded-unit (number functions)
+  (install-unit *loading* number functions))
+
+(defun loading-cells ()
+  (units-cells *loading*))
+
+(defun file-octets (pathname)
+  (with-open-file (stream pathname :element-type '(unsigned-byte 8))
+    (let ((octets (make-array (file-length stream)
+                              :element-type '(unsigned-byte 8))))
+      (read-sequence octets stream)
+      octets)))
+
+(defun temporary-name (path)
+  "A name beside PATH that no other writer uses."
+  (make-pathname
+   :name (format nil "~a-~36r" (or (pathname-name path) "cache")
+                 (random (expt 36 12) (make-random-state t)))
+   :type "tmp" :defaults path))
+
+(defun write-atomically (path write)
+  "Call WRITE with a binary stream; what it writes becomes the file PATH
+in one step."
+  (let ((temporary (temporary-name path)))
+    (unwind-protect
+         (progn
+           (with-open-file (stream temporary :direction :output
+                                             :element-type '(unsigned-byte 8))
+             (funcall write stream))
+           (rename-file temporary path))
+      (when (probe-file temporary)
+        (delete-file temporary)))))
+
+(defun compiled-file-octets (units form)
+  "Compile FORM into a file beside the cache of UNITS, load it and return
+its bytes."
+  (let ((output (make-pathname :type "fasl"
+                               :defaults (temporary-name (units-path units)))))
+    (unwind-protect
+         (progn
+           (tape:compile-validator-file
+            form output :variant (units-variant units)
+                        :constraint-propagation (units-propagate units))
+           (let ((*loading* units))
+             (load output))
+           (file-octets output))
+      (when (probe-file output)
+        (delete-file output)))))
+
+(defun stamp-path (path)
+  "The text file of the stamp beside the cache PATH."
+  (make-pathname :type "stamp" :defaults path))
+
+(defun write-cache (units path)
+  "Write the compiled units of UNITS, all of them compiled through
+files, and their stamp to PATH."
+  (let ((stamp (let ((*loading* units))
+                 (compiled-file-octets
+                  units `(check-stamp ,(units-stamp units))))))
+    (write-atomically path
+                      (lambda (stream)
+                        (write-sequence stamp stream)
+                        (loop for octets across (units-files units)
+                              do (write-sequence octets stream))))
+    (write-atomically (stamp-path path)
+                      (lambda (stream)
+                        (write-sequence
+                         (sb-ext:string-to-octets (units-stamp units)
+                                                  :external-format :utf-8)
+                         stream)))))
+
+(defun compiled-file-p (path)
+  "True when the file PATH begins as a compiled file of SBCL does: with
+its mark, after a first line for the shell on some installations."
+  (with-open-file (stream path :element-type '(unsigned-byte 8))
+    (let* ((start (make-array 256 :element-type '(unsigned-byte 8)))
+           (end (read-sequence start stream)))
+      (and (search (sb-ext:string-to-octets "# FASL") start :end2 end)
+           t))))
+
+(defun load-cache (units)
+  "Load the units from the cache; true when all of them came from it."
+  (let ((path (units-path units))
+        (forms (copy-seq (units-forms units))))
+    (or (and (probe-file path)
+             (compiled-file-p path)
+             (catch 'stale-cache
+               (handler-case
+                   (let ((*loading* units))
+                     (handler-bind ((warning #'muffle-warning))
+                       (load path))
+                     t)
+                 (error () nil)))
+             (null (units-missing units)))
+        (progn (replace (units-forms units) forms)
+               nil))))
+
+(defun compile-unit (units number)
+  "Compile unit NUMBER unless it is compiled. The last unit of a
+validator with a cache writes the cache."
+  (sb-thread:with-mutex ((units-lock units))
+    (let ((form (svref (units-forms units) number)))
+      (when form
+        (sb-ext:atomic-incf **compiled-units**)
+        (if (units-path units)
+            (setf (svref (units-files units) number)
+                  (compiled-file-octets
+                   units `(loaded-unit ,number
+                                       (funcall ,form (loading-cells)))))
+            (install-unit units number
+                          (funcall (tape:compile-validator
+                                    form :variant (units-variant units)
+                                         :constraint-propagation
+                                         (units-propagate units))
+                                   (units-cells units))))
+        (unless (units-missing units)
+          (when (units-path units)
+            (write-cache units (units-path units)))
+          (when (units-validator units)
+            (setf (validator-function (units-validator units))
+                  (entry-function units))))))))
+
+(defun install-stubs (units interpret)
+  (loop for number in (units-missing units)
+        do (loop for index in (svref (units-indices units) number)
+                 for depth-p in (svref (units-depths units) number)
+                 do (setf (svref (units-cells units) index)
+                          (let ((number number) (index index)
+                                (depth-p depth-p)
+                                (cells (units-cells units)))
+                            (if interpret
+                                (lambda (words strings at &optional depth)
+                                  (declare (ignore words strings at depth))
+                                  (throw 'missing-unit number))
+                                (lambda (words strings at &optional (depth 0))
+                                  (compile-unit units number)
+                                  (if depth-p
+                                      (funcall (svref cells index)
+                                               words strings at depth)
+                                      (funcall (svref cells index)
+                                               words strings at)))))))))
+
+(defun interpreting-function (units)
+  "The function of a validator that answers through the interpreter
+while a unit it reaches is missing."
+  (let ((entry (entry-function units))
+        (reported (units-reported units)))
+    (declare (type function entry) (type simple-vector reported))
+    (lambda (words strings at)
+      (block run
+        (let ((number (catch 'missing-unit
+                        (return-from run (funcall entry words strings at)))))
+          (when (and (units-report units)
+                     (null (sb-ext:compare-and-swap (svref reported number)
+                                                    nil t)))
+            (funcall (units-report units) (units-validator units) number))
+          (interpret (units-root units)
+                     (read-value words strings at)))))))
+
+(defun build-units (root functions options)
+  "The function of a validator for ROOT whose FUNCTIONS are compiled as
+several units, and the units."
   (let* ((*cells* (make-array (length functions)))
          (*cell-index* (make-hash-table :test 'eq))
          (*unit-of* (make-hash-table :test 'eq))
          (*queue* '())
-         (cells *cells*)
-         (lock (sb-thread:make-mutex :name "schema units"))
-         units eager)
+         packed eager units)
     (loop for term in functions
           for i from 0
           do (setf (gethash term *cell-index*) i)
@@ -888,56 +1098,83 @@ units."
     ;; a first emission, with every call through a cell, gives the sizes
     (let ((sizes (loop for term in functions
                        collect (form-size (emit-function term)))))
-      (setf units (pack-units functions sizes)
+      (setf packed (pack-units functions sizes)
             eager (<= (reduce #'+ sizes) *eager-limit*)))
-    (loop for unit in units
+    (loop for unit in packed
           for number from 0
           do (dolist (term unit)
                (setf (gethash term *unit-of*) number)))
-    (loop for unit in units
-          for number from 0
-          do (let* ((form (let ((*unit* number)) (unit-form unit)))
-                    (indices (loop for term in unit
-                                   collect (gethash term *cell-index*)))
-                    (depths (loop for term in unit
-                                  collect (gethash term *depth-terms*)))
-                    (done nil))
-               (flet ((compile-unit ()
-                        (sb-thread:with-mutex (lock)
-                          (unless done
-                            (loop for index in indices
-                                  for function
-                                    in (funcall (tape:compile-validator
-                                                 form :variant variant
-                                                 :constraint-propagation nil)
-                                                cells)
-                                  do (setf (svref cells index) function))
-                            (setf done t
-                                  form nil)))))
-                 (if eager
-                     (compile-unit)
-                     (loop for index in indices
-                           for depth-p in depths
-                           do (let ((index index) (depth-p depth-p))
-                                (setf (svref cells index)
-                                      (lambda (words strings at
-                                               &optional (depth 0))
-                                        (compile-unit)
-                                        (if depth-p
-                                            (funcall (svref cells index)
-                                                     words strings at depth)
-                                            (funcall (svref cells index)
-                                                     words strings at))))))))))
-    (let ((index (gethash root *cell-index*))
-          (depth (gethash root *depth-terms*)))
-      (if depth
-          (lambda (words strings at)
-            (funcall (the function (svref cells index)) words strings at 0))
-          (lambda (words strings at)
-            (funcall (the function (svref cells index)) words strings at))))))
+    (flet ((per-unit (function)
+             (coerce (loop for unit in packed
+                           for number from 0
+                           collect (funcall function unit number))
+                     'simple-vector)))
+      (setf units
+            (make-units
+             :cells *cells*
+             :forms (per-unit (lambda (unit number)
+                                (let ((*unit* number)) (unit-form unit))))
+             :indices (per-unit
+                       (lambda (unit number)
+                         (declare (ignore number))
+                         (loop for term in unit
+                               collect (gethash term *cell-index*))))
+             :depths (per-unit
+                      (lambda (unit number)
+                        (declare (ignore number))
+                        (loop for term in unit
+                              collect (and (gethash term *depth-terms*) t))))
+             :entry (gethash root *cell-index*)
+             :entry-depth (and (gethash root *depth-terms*) t)
+             :propagate nil)))
+    (finish-units units options eager)))
 
-(defun build-validator (root variant)
-  "The function of a compiled validator for the term ROOT."
+(defun single-unit (form options)
+  "The function of a validator whose code is the one FORM, kept in a
+cache, and its units."
+  (finish-units
+   (make-units :cells (make-array 1)
+               :forms (vector `(lambda (cells)
+                                 (declare (ignore cells))
+                                 (list ,form)))
+               :indices (vector '(0))
+               :depths (vector '(nil))
+               :entry 0 :entry-depth nil :propagate t)
+   options t))
+
+(defun finish-units (units options eager)
+  "Load, compile or stub the units as OPTIONS, a property list, ask;
+EAGER when units without a cache are compiled at once. Returns the
+function of the validator and the units."
+  (destructuring-bind (&key (variant :fast) cache stamp interpret report root)
+      options
+    (let ((count (length (units-forms units))))
+      (setf (units-variant units) variant
+            (units-path units) cache
+            (units-stamp units) stamp
+            (units-files units) (make-array count :initial-element nil)
+            (units-root units) root
+            (units-report units) report
+            (units-reported units) (make-array count :initial-element nil)))
+    (cond ((and cache (load-cache units)))
+          ((and interpret (> (length (units-forms units)) 1))
+           (install-stubs units t))
+          ((or cache eager)
+           (dolist (number (units-missing units))
+             (compile-unit units number)))
+          (t (install-stubs units nil)))
+    (values (if (units-missing units)
+                (if interpret
+                    (interpreting-function units)
+                    (entry-function units))
+                (if (= 1 (length (units-cells units)))
+                    (svref (units-cells units) 0)
+                    (entry-function units)))
+            units)))
+
+(defun build-validator (root &rest options &key cache &allow-other-keys)
+  "The function of a compiled validator for the term ROOT and, when its
+code is compiled as units, the units. OPTIONS as for FINISH-UNITS."
   (let* ((*root* root)
          (*uses* (count-uses root))
          (*sizes* (make-hash-table :test 'eq))
@@ -946,6 +1183,8 @@ units."
          (*depth* nil)
          (functions (ordered-functions root)))
     (let ((form (single-form root)))
-      (if (<= (form-size form) *unit-limit*)
-          (tape:compile-validator form :variant variant)
-          (build-units root functions variant)))))
+      (cond ((> (form-size form) *unit-limit*)
+             (build-units root functions options))
+            (cache (single-unit form options))
+            (t (tape:compile-validator
+                form :variant (getf options :variant :fast)))))))

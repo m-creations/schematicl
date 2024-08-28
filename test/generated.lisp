@@ -188,6 +188,15 @@ without progress."
         collect (cons label (funcall make (raw-of schema-json) dialect
                                      (lambda (uri) (declare (ignore uri)) nil)))))
 
+(defun partial-validator (schema-json dialect)
+  "A validator with every function in a unit of its own and none of
+them compiled, which answers through the interpreter meanwhile."
+  (let ((jsonschema::*unit-limit* 0)
+        (jsonschema::*eager-limit* 0))
+    (jsonschema::compiled-validator
+     (raw-of schema-json) dialect (lambda (uri) (declare (ignore uri)) nil)
+     :missing-units :interpret)))
+
 (defun compare-engines (seed dialect schemas instances)
   "Generate SCHEMAS schemas of DIALECT with INSTANCES instances each;
 returns the numbers of compared valid and invalid verdicts."
@@ -198,8 +207,20 @@ returns the numbers of compared valid and invalid verdicts."
         (valid 0) (invalid 0))
     (dotimes (i schemas)
       (let* ((schema (json-text (random-root-schema 3)))
-             (validators (engine-validators schema dialect)))
+             (partial (partial-validator schema dialect))
+             (validators (acons "partial" partial
+                                (engine-validators schema dialect))))
         (dotimes (j instances)
+          ;; the first third with no unit compiled, the second with some,
+          ;; the last with all
+          (cond ((= j (floor instances 3))
+                 (jsonschema:compile-units
+                  partial (remove-if (lambda (unit)
+                                       (declare (ignore unit))
+                                       (zerop (random 2)))
+                                     (jsonschema:missing-units partial))))
+                ((= j (floor (* 2 instances) 3))
+                 (jsonschema:compile-units partial)))
           (let* ((instance (json-text (random-instance 3)))
                  (verdicts (loop for (nil . validator) in validators
                                  collect (verdict validator instance)))

@@ -350,15 +350,27 @@ engine is requested.")
 (defun pattern-form (pattern strings start end)
   "A form that is true when the UTF-8 bytes of the buffer STRINGS
 between START and END contain a match of PATTERN, made by
-COMPILE-PATTERN. STRINGS, START and END are variables."
+COMPILE-PATTERN. STRINGS, START and END are variables. The form holds
+no object that a compiled file cannot hold: where it needs a matcher,
+it builds it from the source of the pattern when the form is loaded."
   (let ((simple (pattern-simple pattern))
-        (engine (pattern-engine pattern)))
+        (engine (pattern-engine pattern))
+        (source (pattern-source pattern)))
     (cond (simple (simple-pattern-form simple strings start end))
           (engine
-           (when (<= (trex:pattern-size engine) *native-pattern-limit*)
-             (trex:pattern (pattern-source pattern) :syntax :ecma-262
-                                                    :native t))
-           `(trex:matches-p ,engine ,strings :start ,start :end ,end))
-          (t `(and (funcall (the function ,(pattern-function pattern))
+           (let ((arguments
+                   `(,source :syntax :ecma-262
+                             ,@(when (<= (trex:pattern-size engine)
+                                         *native-pattern-limit*)
+                                 '(:native t)))))
+             ;; now, and not only inside the compilation of the form,
+             ;; whose settings the engine's own compilation would inherit
+             (apply #'trex:pattern arguments)
+             `(trex:matches-p (load-time-value (trex:pattern ,@arguments) t)
+                              ,strings :start ,start :end ,end)))
+          (t `(and (funcall (the function
+                                 (load-time-value
+                                  (pattern-function (compile-pattern ,source))
+                                  t))
                             ,strings ,start ,end)
                    t)))))

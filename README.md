@@ -46,7 +46,34 @@ What to know:
   compile. `validate` signals `recursion-limit-exceeded` when a schema
   refers to itself without descending into the instance.
 - A very large schema is compiled in parts on first use: the first
-  validation that reaches a part pays for its compilation.
+  validation that reaches a part pays for its compilation. The next
+  section says how to avoid that.
+
+## Large schemas
+
+Compiling a schema of several megabytes takes tens of seconds. Give
+`compile-schema` a file to keep the compiled code in:
+
+    (schematicl-jsonschema:compile-schema
+     #p"fhir.schema.json" :cache #p"/var/cache/my-app/fhir-r4.fasl")
+
+The first call compiles everything and writes the file; later calls,
+in later processes too, load it in well under a second. The file is
+replaced when the schema, the library, SBCL or a setting changed; a
+text file beside it (type `stamp`) lists what it was written for, and
+`:stamp-lines` adds lines of your own. The cache is loaded as code:
+put it where only your application writes. The library chooses no
+directory.
+
+A server that must answer before the first compilation has finished
+passes `:missing-units :interpret`. `validate` then never compiles: a
+validation that reaches a part which is not compiled yet is answered
+by an interpreter, with the same verdict and a few hundred times more
+slowly. `:report-missing` names a function that is called with the
+validator and the number of the missing part; `compile-units` compiles
+parts, or all of them, on a thread you choose, and `missing-units`
+tells what is left. When the last part is compiled, the cache is
+written.
 
 ## Tests
 
