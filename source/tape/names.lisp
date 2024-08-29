@@ -24,6 +24,8 @@ it."
        (loop for i of-type fixnum from 0 below (length octets)
              always (= (aref strings (+ start i)) (aref octets i)))))
 
+;; inline: a tape word is no fixnum, and a call would box it
+(declaim (inline string-word=))
 (defun string-word= (strings word octets)
   "True when WORD is a string, short or long, whose bytes equal OCTETS."
   (declare (type octets strings octets) (type word word))

@@ -8,12 +8,16 @@
     "^[A-Za-z][-A-Za-z0-9.:_]*$" "^[a-z]+$" "^[a-z]{2,4}$" "^\\d+$" "\\d\\d"
     "^\\w*x$" "^a?b$" "^ab?$" "b$" "^[ab]{3}" "[ab]{3}$" "^a[b-c]*a$" "^$" ""
     "^a{2}b{1,2}$" "a\\.b" "^[.\\-a]+$" "^[a\\]]+$" "^a{0}$" "^x[ab]?$"
-    "^[0-9a-fA-F]{2}$" "^é[a-z]*$" "^[abcxyz159_-]+$"))
+    "^[0-9a-fA-F]{2}$" "^é[a-z]*$" "^[abcxyz159_-]+$"
+    ;; runs with one separator between them, and a group that only wraps
+    "^[a-z]+( [a-z]+)*$" "^[a-z]+(?:[ _][a-z]+)*$" "^(?:[a-z]+)$"
+    "^(?:a{2}b?)$" "^(?:(?:\\d+))$"))
 
 (defparameter *refused-patterns*
   '("f.o" "^.*bar$" "(a)" "a|b" "^[^#]*#?$" "^\\p{Letter}+$" "a*?" "a++"
     "\\bfoo" "^a*a$x" "a$b" "^a*b*$" "[á]" "á+" "a{2,1}" "\\s" "a{" "^a*b+c$"
-    "[a" "\\"))
+    "[a" "\\" "^(?:a|b)$" "^(?:a)(?:b)$" "^[a-z]+( [a-z]+)*" "^[a-z]+([a-z][a-z]+)*$"
+    "^[a-z]+( [a-z]*)*$" "^[a-z]+( [a-z]+)+$" "^\\S{1,3}$" "\\S+" "^x\\S*$"))
 
 (defun pattern-subjects ()
   (let ((subjects (list "" "a" "aa" "aaa" "b" "ab" "ba" "abb" "aab" "bar"
@@ -21,6 +25,8 @@
                         "á" "áb" "aá" "bá" "é" "éab" "éÉ" "07" "a7" "123"
                         "abc" "abca" "acba" "a.b" "axb" "a]a" ".-a" "A_b-c.d"
                         "9a" "_a" "ff" "fg" "0F" "ab_" "xa" "xb" "xab" "a-1_z"
+                        "a b" "a  b" " a" "a " "ab cd ef" "ab_cd e" "a b "
+                        " " "a á" "aab" "aa"
                         (format nil "a~%") (format nil "~%a") (string #\Return)
                         "日本" "a日" "😀")))
     (let ((*random-state* (sb-ext:seed-random-state 17)))
@@ -86,6 +92,9 @@
     "f.o" "f.*o" "^.*bar$" "^[^#]*#?$" "^(a|b)c?$" "a.b" "(a|b)c" "^a*b+c$"
     "^\\s+x" "[\\s,]+" "a\\sb" "a$" "(a|b)b$" "^\\p{Letter}+$" "\\p{Lu}"
     "[^\\S]" "[a-z\\S]" "^\\W$" "^[\\d-]+$"
+    "^(?:\\S*)$" "^(?:[^\\s]+(\\s[^\\s]+)*)$" "^[^\\s]+(?:\\s[^\\s]+)*$"
+    "^\\D+$" "^\\W*$" "^[^a-c]*$" "^[^a-c\\s]{2,}$" "^\\s*$" "^\\S{1,3}$"
+    "^[\\w.]+(\\s[\\w.]+)*$" "^(?:a|b)$" "^(?:a)(?:b)$"
     ;; decided by plain code where the automaton is too large
     "^a{0,9999}$"))
 
@@ -109,6 +118,11 @@
                 (format nil "a~cb" #\Tab) (format nil "a~cb" (code-char 11))
                 (format nil "  x") (format nil "~c~cx" (code-char #xA0) #\Tab)
                 (format nil "f~co" #\Return) (format nil "f~co" #\Newline)
+                "a b c" "a b  c" "a b " "é è" "é  è" " é" "é " "日本" "ab"
+                (string (code-char #xA0)) (string (code-char #x3000))
+                (format nil "a~cb c" (code-char #xA0))
+                (format nil "a b~c" (code-char #x2029))
+                (format nil "é~c~cè" (code-char #xA0) (code-char #xA0))
                 "a,b" "日本 語")))
 
 (deftest test-engine-patterns ()
@@ -142,6 +156,19 @@
                 "~a on the string ~s" source subject)))))
     (is (> compared 10000))
     (is (> matched 800))))
+
+(deftest test-patterns-with-classes-beyond-ascii ()
+  ;; plain code for ASCII strings, the engine for the rest
+  (dolist (source '("^[ \\r\\n\\t\\S]+$" "^\\S*$" "^[^\\s]+(\\s[^\\s]+)*$"
+                    "^(?:\\S*)$" "^\\D+$" "^[^a-c]*$"))
+    (let ((simple (tape:parse-simple-pattern source)))
+      (is simple "~a" source)
+      (when simple
+        (is (null (tape:simple-pattern-form simple 'strings 'start 'end)))
+        (is (tape:simple-pattern-form simple 'strings 'start 'end
+                                      '(other)))
+        (is (not (tape:pattern-single-byte-p
+                  (tape:compile-pattern source))))))))
 
 (deftest test-engine-refusals ()
   (dolist (source *engine-refused*)

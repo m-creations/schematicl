@@ -205,6 +205,19 @@ one longer."
     (with-tapes (words strings "{}")
       (is (null (tape:find-constant-member words strings 1 "a"))))))
 
+(deftest test-find-member-allocates-nothing ()
+  (let ((long (make-string 300 :initial-element #\k)))
+    (with-tapes (words strings
+                 (format nil "{\"a\":1,\"b\":2,\"~a\":3,\"d\":4}" long))
+      (dolist (name (list "d" long "missing"))
+        (let ((octets (tape:utf-8-octets name))
+              (before (sb-ext:get-bytes-consed)))
+          (dotimes (i 10000)
+            (tape:find-member words strings 1 octets))
+          ;; 16 bytes per compared name would be 480000 and more
+          (is (< (- (sb-ext:get-bytes-consed) before) 10000)
+              "find-member allocates for ~a" (subseq name 0 1)))))))
+
 (deftest test-string-value ()
   (dolist (string (list "" "a" "é日😀" (make-string 400 :initial-element #\é)))
     (with-tapes (words strings (format nil "[\"~a\"]" string))

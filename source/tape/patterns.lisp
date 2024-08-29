@@ -8,7 +8,12 @@ each a list (SET MINIMUM MAXIMUM) of a bit vector of 256 bytes and the
 bounds of its repetition, MAXIMUM being NIL when there is none."
   (start-anchored nil)
   (end-anchored nil)
-  (elements '()))
+  (elements '())
+  ;; true when a set stands for a class with members outside ASCII,
+  ;; which the set does not hold
+  (beyond nil)
+  ;; a set B when the pattern is A+(BA+)* for the one element A
+  (separator nil))
 
 (defun byte-set (&rest members)
   "A set of the bytes MEMBERS; a member is a byte, a character or a cons
@@ -22,13 +27,45 @@ of the first and last character of a range."
                       to (char-code (cdr member))
                     do (setf (sbit set code) 1)))))))
 
+(defun ascii-complement (set)
+  "The set of the ASCII bytes that are not in SET."
+  (let ((complement (make-array 256 :element-type 'bit :initial-element 0)))
+    (dotimes (byte 128 complement)
+      (setf (sbit complement byte) (- 1 (sbit set byte))))))
+
+(defun unwrapped-source (source)
+  "SOURCE without a group that only wraps what lies between its anchors:
+^(?:x)$ is ^x$ when x has no alternative outside its groups."
+  (let ((length (length source)))
+    (if (and (>= length 6)
+             (string= "^(?:" source :end2 4)
+             (string= ")$" source :start2 (- length 2))
+             (let ((depth 0) (in-class nil) (position 4) (end (- length 2)))
+               (loop
+                 (when (>= position end)
+                   (return (and (= position end) (zerop depth) (not in-class))))
+                 (let ((character (char source position)))
+                   (cond ((char= character #\\) (incf position))
+                         (in-class (when (char= character #\]) (setf in-class nil)))
+                         ((char= character #\[) (setf in-class t))
+                         ((char= character #\() (incf depth))
+                         ((char= character #\))
+                          (when (minusp (decf depth)) (return nil)))
+                         ((and (char= character #\|) (zerop depth))
+                          (return nil))))
+                 (incf position))))
+        (unwrapped-source
+         (concatenate 'string "^" (subseq source 4 (- length 2)) "$"))
+        source)))
+
 (defun parse-simple-pattern (source)
   "The SIMPLE-PATTERN for the ECMA-262 regular expression SOURCE, or NIL
 when the expression is not of the simple kind."
-  (let ((position 0)
-        (length (length source))
-        (pattern (make-simple-pattern))
-        (elements '()))
+  (let* ((source (unwrapped-source source))
+         (position 0)
+         (length (length source))
+         (pattern (make-simple-pattern))
+         (elements '()))
     (labels ((give-up ()
                (return-from parse-simple-pattern nil))
              (peek ()
@@ -39,12 +76,24 @@ when the expression is not of the simple kind."
                    (give-up)))
              (ascii (character)
                (if (< (char-code character) 128) character (give-up)))
+             (beyond (set)
+               (setf (simple-pattern-beyond pattern) t)
+               set)
              (escape ()
                ;; after a backslash: a set, or a literal character
                (let ((character (next)))
                  (case character
                    (#\d (byte-set '(#\0 . #\9)))
                    (#\w (byte-set '(#\a . #\z) '(#\A . #\Z) '(#\0 . #\9) #\_))
+                   ;; white space has members outside ASCII, and so has
+                   ;; every complement
+                   (#\s (beyond (byte-set 9 10 11 12 13 32)))
+                   (#\S (beyond (ascii-complement
+                                 (byte-set 9 10 11 12 13 32))))
+                   (#\D (beyond (ascii-complement (byte-set '(#\0 . #\9)))))
+                   (#\W (beyond (ascii-complement
+                                 (byte-set '(#\a . #\z) '(#\A . #\Z)
+                                           '(#\0 . #\9) #\_))))
                    (#\t #\Tab)
                    (#\n #\Newline)
                    (#\r #\Return)
@@ -53,12 +102,14 @@ when the expression is not of the simple kind."
                           (give-up))))))
              (class ()
                ;; after the opening bracket
-               (let ((set (byte-set)) (first t))
-                 (when (eql (peek) #\^) (give-up))
+               (let ((set (byte-set)) (first t)
+                     (negated (when (eql (peek) #\^) (next) t)))
                  (loop
                    (let ((character (next)))
                      (cond ((and (char= character #\]) (not first))
-                            (return set))
+                            (return (if negated
+                                        (beyond (ascii-complement set))
+                                        set)))
                            ((char= character #\[) (give-up))
                            (t
                             (let ((low (if (char= character #\\)
@@ -85,6 +136,17 @@ when the expression is not of the simple kind."
                                     (t (setf (sbit set (char-code (ascii low)))
                                              1))))))
                      (setf first nil)))))
+             (one-set (character)
+               ;; one atom of a group as a set
+               (let ((atom (case character
+                             (#\[ (class))
+                             (#\\ (escape))
+                             ((#\. #\( #\) #\| #\* #\+ #\? #\{ #\} #\^ #\] #\$)
+                              (give-up))
+                             (t character))))
+                 (if (bit-vector-p atom)
+                     atom
+                     (byte-set (ascii atom)))))
              (number ()
                (let ((start position))
                  (loop while (and (peek) (digit-char-p (peek)))
@@ -123,8 +185,28 @@ when the expression is not of the simple kind."
                    (#\$ (if (= position length)
                             (setf (simple-pattern-end-anchored pattern) t)
                             (give-up)))
-                   ((#\. #\( #\) #\| #\* #\+ #\? #\{ #\} #\^ #\]) (give-up))
+                   (#\(
+                    ;; A+(BA+)* and nothing else
+                    (when (and (eql (peek) #\?)
+                               (< (1+ position) length)
+                               (char= (char source (1+ position)) #\:))
+                      (next) (next))
+                    (let ((separator (one-set (next)))
+                          (repeated (one-set (next))))
+                      (multiple-value-bind (minimum maximum) (quantifier)
+                        (unless (and (= (length elements) 1)
+                                     (equal (rest (first elements)) '(1 nil))
+                                     (= minimum 1) (null maximum)
+                                     (equal repeated (first (first elements)))
+                                     (not (find 1 (bit-and separator repeated)))
+                                     (char= (next) #\))
+                                     (char= (next) #\*)
+                                     (not (find (peek) "?+")))
+                          (give-up))
+                        (setf (simple-pattern-separator pattern) separator))))
+                   ((#\. #\) #\| #\* #\+ #\? #\{ #\} #\^ #\]) (give-up))
                    (t
+                    (when (simple-pattern-separator pattern) (give-up))
                     (let ((atom (case character
                                   (#\[ (class))
                                   (#\\ (escape))
@@ -143,6 +225,10 @@ when the expression is not of the simple kind."
                                      do (push (list (byte-set octet) 1 1)
                                               elements)))
                               (t (give-up)))))))))
+      (when (and (simple-pattern-separator pattern)
+                 (not (and (simple-pattern-start-anchored pattern)
+                           (simple-pattern-end-anchored pattern))))
+        (give-up))
       (setf (simple-pattern-elements pattern) (nreverse elements))
       pattern)))
 
@@ -190,11 +276,71 @@ against SETS, one byte each."
                   `(let ((,byte (load-8 ,strings (+ ,base ,i))))
                      ,(byte-test-form set byte)))))
 
-(defun simple-pattern-form (pattern strings start end)
+(defun ascii-pattern-form (pattern strings start end fallback)
+  "The form for a pattern with a separator or with sets that stand for
+classes with members outside ASCII, or NIL. The form decides a string
+of ASCII bytes; at the first other byte its value is that of the form
+FALLBACK, where the sets do not tell."
+  (let* ((beyond (simple-pattern-beyond pattern))
+         (separator (simple-pattern-separator pattern))
+         (elements (simple-pattern-elements pattern))
+         (decide (gensym "DECIDE"))
+         (offset (gensym "OFFSET"))
+         (byte (gensym "BYTE")))
+    (when (and (simple-pattern-start-anchored pattern)
+               (simple-pattern-end-anchored pattern)
+               (or fallback (not beyond))
+               (= (length elements) 1)
+               (null (third (first elements))))
+      (destructuring-bind (set minimum maximum) (first elements)
+        (declare (ignore maximum))
+        (let ((other (when beyond
+                       `(((>= ,byte 128) (return-from ,decide ,fallback))))))
+          (flet ((byte-test-form (set byte)
+                   ;; behind the test for ASCII, the complement may be
+                   ;; the shorter test: \S is all but six bytes
+                   (let ((complement (ascii-complement set)))
+                     (if (and beyond (< (length (set-runs complement))
+                                        (length (set-runs set))))
+                         `(not ,(byte-test-form complement byte))
+                         (byte-test-form set byte)))))
+          (if separator
+              (let ((open (gensym "OPEN")))
+                `(block ,decide
+                   (and (> ,end ,start)
+                        (let ((,open t))
+                          (loop for ,offset of-type offset
+                                  from ,start below ,end
+                                do (let ((,byte (load-8 ,strings ,offset)))
+                                     (cond ,@other
+                                           (,(byte-test-form set byte)
+                                            (setf ,open nil))
+                                           ((and (not ,open)
+                                                 ,(byte-test-form separator
+                                                                  byte))
+                                            (setf ,open t))
+                                           (t (return-from ,decide nil)))))
+                          (not ,open)))))
+              `(block ,decide
+                 (and (>= (- ,end ,start) ,minimum)
+                      (loop for ,offset of-type offset from ,start below ,end
+                            always (let ((,byte (load-8 ,strings ,offset)))
+                                     (cond ,@other
+                                           (t ,(byte-test-form set
+                                                               byte))))))))))))))
+
+(defun simple-pattern-form (pattern strings start end &optional fallback)
   "A form that is true when the UTF-8 bytes of the buffer STRINGS
 between START and END contain a match of the SIMPLE-PATTERN PATTERN;
 NIL when the pattern is not of a shape that plain code decides.
-STRINGS, START and END are variables."
+STRINGS, START and END are variables. A pattern with a class that has
+members outside ASCII, such as \\S, is decided for strings of ASCII
+bytes only: it needs FALLBACK, a form whose value is the verdict for
+any other string, and has no form without it."
+  (when (or (simple-pattern-beyond pattern)
+            (simple-pattern-separator pattern))
+    (return-from simple-pattern-form
+      (ascii-pattern-form pattern strings start end fallback)))
   (let ((start-anchored (simple-pattern-start-anchored pattern))
         (end-anchored (simple-pattern-end-anchored pattern))
         (elements (copy-list (simple-pattern-elements pattern))))
@@ -292,7 +438,7 @@ is malformed or cannot be matched in time linear in the subject and
 *SECOND-PATTERN-ENGINE* does not take it either."
   (let ((simple (let ((simple (parse-simple-pattern source)))
                   (and simple
-                       (simple-pattern-form simple 'strings 'start 'end)
+                       (simple-pattern-form simple 'strings 'start 'end t)
                        simple))))
     (handler-case
         (%make-pattern source (trex:pattern source :syntax :ecma-262) nil
@@ -300,6 +446,7 @@ is malformed or cannot be matched in time linear in the subject and
       (error (condition)
         (let ((function
                 (or (and simple
+                         (not (simple-pattern-beyond simple))
                          (not (typep condition 'trex:regex-syntax-error))
                          (compile-validator
                           `(lambda (strings start end)
@@ -338,6 +485,8 @@ a string it matches has as many characters as bytes. NIL also where
 that is not known."
   (let ((simple (pattern-simple pattern)))
     (and simple
+         (not (simple-pattern-beyond simple))
+         (not (simple-pattern-separator simple))
          (simple-pattern-start-anchored simple)
          (simple-pattern-end-anchored simple)
          (loop for (set) in (simple-pattern-elements simple)
@@ -356,21 +505,24 @@ it builds it from the source of the pattern when the form is loaded."
   (let ((simple (pattern-simple pattern))
         (engine (pattern-engine pattern))
         (source (pattern-source pattern)))
-    (cond (simple (simple-pattern-form simple strings start end))
-          (engine
-           (let ((arguments
-                   `(,source :syntax :ecma-262
-                             ,@(when (<= (trex:pattern-size engine)
-                                         *native-pattern-limit*)
-                                 '(:native t)))))
-             ;; now, and not only inside the compilation of the form,
-             ;; whose settings the engine's own compilation would inherit
-             (apply #'trex:pattern arguments)
-             `(trex:matches-p (load-time-value (trex:pattern ,@arguments) t)
-                              ,strings :start ,start :end ,end)))
-          (t `(and (funcall (the function
-                                 (load-time-value
-                                  (pattern-function (compile-pattern ,source))
-                                  t))
-                            ,strings ,start ,end)
-                   t)))))
+    (flet ((engine-form ()
+             (let ((arguments
+                     `(,source :syntax :ecma-262
+                               ,@(when (<= (trex:pattern-size engine)
+                                           *native-pattern-limit*)
+                                   '(:native t)))))
+               ;; now, and not only inside the compilation of the form,
+               ;; whose settings the engine's own compilation would inherit
+               (apply #'trex:pattern arguments)
+               `(trex:matches-p (load-time-value (trex:pattern ,@arguments) t)
+                                ,strings :start ,start :end ,end))))
+      (cond ((and simple (simple-pattern-beyond simple))
+             (simple-pattern-form simple strings start end (engine-form)))
+            (simple (simple-pattern-form simple strings start end))
+            (engine (engine-form))
+            (t `(and (funcall (the function
+                                   (load-time-value
+                                    (pattern-function (compile-pattern ,source))
+                                    t))
+                              ,strings ,start ,end)
+                     t))))))
