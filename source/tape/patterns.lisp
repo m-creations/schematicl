@@ -514,8 +514,9 @@ it builds it from the source of the pattern when the form is loaded."
                ;; now, and not only inside the compilation of the form,
                ;; whose settings the engine's own compilation would inherit
                (apply #'trex:pattern arguments)
-               `(trex:matches-p (load-time-value (trex:pattern ,@arguments) t)
-                                ,strings :start ,start :end ,end))))
+               `(funcall (the function
+                              (load-time-value (trex:matcher ,@arguments) t))
+                         ,strings ,start ,end))))
       (cond ((and simple (simple-pattern-beyond simple))
              (simple-pattern-form simple strings start end (engine-form)))
             (simple (simple-pattern-form simple strings start end))
