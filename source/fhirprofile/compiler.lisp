@@ -50,6 +50,7 @@
         (setf (gethash invariants table) (%make-shared-contexts)))))
 
 (defvar *cshared*)                      ; the registry of this compile
+(defvar *code-cache* nil)               ; the code cache of this compile, or NIL
 (defvar *csworklist*)                   ; contexts allocated, body pending
 (defvar *ctouched*)                     ; ppath -> T when a profile key extends it
 (defvar *cspecial*)                     ; (context . ppaths) -> index, this validator
@@ -65,11 +66,12 @@
 
 (defun compile-conformance-validator (type &key profile profiles
                                              (model (error "MODEL is required"))
-                                             (invariants t))
-  "A compiled validator of the tape for TYPE and its profiles."
+                                             (invariants t) cache)
+  "A compiled validator of the tape for TYPE and its profiles; CACHE is from OPEN-CODE-CACHE."
   (unless (fhirpath:known-context-p model type)
     (error "unknown resource type ~A" type))
   (let* ((*cmodel* model)
+         (*code-cache* cache)
          (*cprofiles* (append (when profile (list profile)) profiles))
          (*cinvariants* invariants)
          (*cshared* (shared-registry model invariants))
@@ -150,28 +152,169 @@
 
 (defvar *walker-constraint-propagation* nil)
 
+(defun maker-form (body)
+  `(lambda (sfns pfns)
+     (declare (ignorable sfns pfns))
+     (lambda (node tape words strings)
+       (declare (ignorable node tape words strings)
+                ;; without these the tape words are boxed
+                ;; integers: a tag byte >= 64 in the top
+                ;; byte makes every word a bignum and every
+                ;; (ash word -56) a bignum shift
+                (type (simple-array (unsigned-byte 64) (*)) words)
+                (type jaysimd:octet-vector strings)
+                ;; compilation-speed >= speed gates off
+                ;; SBCL's constraint propagation, which
+                ;; explodes on these flag-heavy member loops
+                (optimize (speed 1) (safety 1) (debug 0)
+                          (compilation-speed 3)))
+       ,body)))
+
 (defun %compile-context-maker (body)
-  (let (;; (compilation-speed 3) below does not switch SBCL's
-        ;; constraint propagation off (SBCL 2.6.0: it is 45% of the
-        ;; validator compile, measured); this does.
-        (sb-c::*constraint-propagate* *walker-constraint-propagation*))
-    (compile nil
-           `(lambda (sfns pfns)
-              (declare (ignorable sfns pfns))
-              (lambda (node tape words strings)
-                (declare (ignorable node tape words strings)
-                         ;; without these the tape words are boxed
-                         ;; integers: a tag byte >= 64 in the top
-                         ;; byte makes every word a bignum and every
-                         ;; (ash word -56) a bignum shift
-                         (type (simple-array (unsigned-byte 64) (*)) words)
-                         (type jaysimd:octet-vector strings)
-                         ;; compilation-speed >= speed gates off
-                         ;; SBCL's constraint propagation, which
-                         ;; explodes on these flag-heavy member loops
-                         (optimize (speed 1) (safety 1) (debug 0)
-                                   (compilation-speed 3)))
-                ,body)))))
+  (let* ((form (maker-form body))
+         (key (and *code-cache* (form-key form))))
+    (or (and key (cached-maker key))
+        (let ((maker
+                (let (;; (compilation-speed 3) does not switch SBCL's
+                      ;; constraint propagation off (SBCL 2.6.0: it is
+                      ;; 45% of the validator compile, measured); this
+                      ;; does.
+                      (sb-c::*constraint-propagate*
+                        *walker-constraint-propagation*))
+                  (compile nil form))))
+          (when key (remember-maker key form maker))
+          maker))))
+
+(defstruct (code-cache (:constructor %make-code-cache (directory)))
+  "Compiled context bodies of one directory."
+  directory
+  (makers (make-hash-table :test 'eql :synchronized t)) ; key -> maker
+  (pending '())                         ; (key . form), not yet written
+  (lock (sb-thread:make-mutex :name "schematicl-code-cache")))
+
+(defun form-key (form)
+  (let ((a 2166136261) (b 1099511628211)
+        (gensyms (make-hash-table :test 'eq)))
+    (declare (type (unsigned-byte 62) a b))
+    (labels ((mix (x)
+               (declare (type (unsigned-byte 62) x))
+               (setf a (ldb (byte 62 0) (* (logxor a x) 1099511628211))
+                     b (ldb (byte 62 0) (+ (* b 6364136223846793005) x 1))))
+             (text (string)
+               (mix (length string))
+               (loop for char across string do (mix (char-code char))))
+             (walk (x)
+               (typecase x
+                 (cons (mix 1) (walk (car x)) (walk (cdr x)))
+                 (null (mix 2))
+                 (symbol
+                  (cond ((symbol-package x)
+                         (mix 3)
+                         (text (package-name (symbol-package x)))
+                         (text (symbol-name x)))
+                        (t (mix 4)
+                           (mix (or (gethash x gensyms)
+                                    (setf (gethash x gensyms)
+                                          (hash-table-count gensyms)))))))
+                 ((or number character string)
+                  (mix 5)
+                  (text (with-standard-io-syntax (prin1-to-string x))))
+                 ((or (simple-array (unsigned-byte 8) (*)) simple-bit-vector)
+                  (mix 6) (mix (length x))
+                  (loop for element across x do (mix element)))
+                 (simple-vector
+                  (mix 7) (mix (length x))
+                  (loop for element across x do (walk element)))
+                 (t (return-from form-key nil)))))
+      (walk form)
+      (logior (ash a 62) b))))
+
+(defun cached-maker (key)
+  (gethash key (code-cache-makers *code-cache*)))
+
+(defun remember-maker (key form maker)
+  (let ((cache *code-cache*))
+    (setf (gethash key (code-cache-makers cache)) maker)
+    (sb-thread:with-mutex ((code-cache-lock cache))
+      (push (cons key form) (code-cache-pending cache)))))
+
+(defvar *loading-cache* nil)
+
+(defun store-maker (key maker)
+  (setf (gethash key (code-cache-makers *loading-cache*)) maker))
+
+(defun cache-stamp (lines)
+  (format nil "~{~A~%~}"
+          (list* (format nil "schematicl-fhirprofile ~A"
+                         (asdf:component-version
+                          (asdf:find-system "schematicl-fhirprofile")))
+                 (format nil "schematicl-tape ~A"
+                         (asdf:component-version
+                          (asdf:find-system "schematicl-tape")))
+                 (format nil "tyrannosaurus-regex ~A"
+                         (asdf:component-version
+                          (asdf:find-system "tyrannosaurus-regex")))
+                 (format nil "~A ~A" (lisp-implementation-type)
+                         (lisp-implementation-version))
+                 (format nil "constraint-propagation ~A"
+                         *walker-constraint-propagation*)
+                 (format nil "native-pattern-limit ~A"
+                         tape:*native-pattern-limit*)
+                 lines)))
+
+(defun open-code-cache (directory &key stamp-lines)
+  "The cache of compiled validator code in DIRECTORY, loaded when its stamp matches."
+  (let* ((directory (uiop:ensure-directory-pathname directory))
+         (cache (%make-code-cache directory))
+         (stamp-file (merge-pathnames "stamp" directory))
+         (stamp (cache-stamp stamp-lines)))
+    (ensure-directories-exist directory)
+    (cond ((and (probe-file stamp-file)
+                (string= stamp (uiop:read-file-string stamp-file)))
+           (let ((*loading-cache* cache))
+             (dolist (file (directory (merge-pathnames "*.fasl" directory)))
+               (handler-case (load file)
+                 (error () (delete-file file))))))
+          (t
+           (dolist (type '("fasl" "tmp" "lisp"))
+             (mapc #'delete-file
+                   (directory (make-pathname :name :wild :type type
+                                             :defaults directory))))
+           (with-open-file (out stamp-file :direction :output
+                                           :if-exists :supersede)
+             (write-string stamp out))))
+    cache))
+
+(defparameter *cache-file-bodies* 100)
+
+(defun save-code-cache (cache)
+  "Write the code compiled since the last call into CACHE's directory; the number of bodies written."
+  (let ((pending (sb-thread:with-mutex ((code-cache-lock cache))
+                   (shiftf (code-cache-pending cache) '())))
+        (written 0))
+    (loop while pending
+          do (let* ((batch (loop repeat *cache-file-bodies*
+                                 while pending collect (pop pending)))
+                    (name (format nil "~36R" (car (first batch))))
+                    (directory (code-cache-directory cache))
+                    (temporary (make-pathname
+                                :name (format nil "~A-~D" name
+                                              (sb-unix:unix-getpid))
+                                :type "tmp" :defaults directory)))
+               (handler-case
+                   (progn
+                     (tape:compile-validator-file
+                      `(progn ,@(loop for (key . form) in batch
+                                      collect `(store-maker ,key ,form)))
+                      temporary
+                      :constraint-propagation *walker-constraint-propagation*)
+                     (rename-file temporary
+                                  (make-pathname :name name :type "fasl"
+                                                 :defaults directory))
+                     (incf written (length batch)))
+                 (error ()
+                   (when (probe-file temporary) (delete-file temporary))))))
+    written))
 
 (defun compile-condition (key expression type &rest arguments
                           &key model root-variable refused-names)

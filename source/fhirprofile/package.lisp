@@ -26,6 +26,8 @@
    #:element-type-profiles
    #:*reference-resolver*
    #:compile-conformance-validator
+   #:open-code-cache
+   #:save-code-cache
    #:lower-condition
    #:compile-condition
    #:*contained-validator*))

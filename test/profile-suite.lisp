@@ -1972,7 +1972,10 @@
                                          (first m) (second m)
                                          (third m) (fourth m)))
                                (subseq mismatches
-                                       0 (min 5 (length mismatches))))))))
+                                       0 (min 5 (length mismatches)))))))
+      ;; 7. compiled bodies survive the way through the code cache
+      (dolist (result (code-cache-report))
+        (apply #'check result)))
     (if failures
         (progn
           (when stream
@@ -1981,3 +1984,46 @@
           (error "profile suite failed: ~{~A~^, ~}" (mapcar #'car failures)))
         (when stream (format stream "~&PROFILE SUITE: all passed~%")))
     (null failures)))
+
+(defun fresh-r4-model ()
+  (let ((schematicl-fhirpath::*r4-model* nil))
+    (schematicl-fhirpath:r4-model)))
+
+(defun code-cache-report ()
+  (let ((directory (merge-pathnames
+                    (format nil "schematicl-cache-~36R/"
+                            (random (expt 36 8) (make-random-state t)))
+                    (uiop:temporary-directory)))
+        (patient (jaysimd:parse-document
+                  (read-octets (%system-relative
+                                "vendor/fhirpath/input/patient-example.json"))))
+        (observation (jaysimd:parse-document
+                      (read-octets (%system-relative
+                                    "vendor/fhirpath/input/observation-example.json")))))
+    (unwind-protect
+         (let* ((first (fhirprofile:open-code-cache directory))
+                (built (fhirprofile:compile-conformance-validator
+                        "Patient" :model (fresh-r4-model) :cache first))
+                (written (fhirprofile:save-code-cache first))
+                (second (fhirprofile:open-code-cache directory))
+                (loaded (fhirprofile:compile-conformance-validator
+                         "Patient" :model (fresh-r4-model) :cache second))
+                (compiled-again (fhirprofile:save-code-cache second)))
+           (fhirprofile:open-code-cache directory
+                                        :stamp-lines '("another version"))
+           (list (list "cache: bodies are written" (plusp written)
+                       "nothing was written")
+                 (list "cache: a second build compiles nothing"
+                       (zerop compiled-again)
+                       (format nil "~D bodies compiled again" compiled-again))
+                 (list "cache: the loaded validator accepts what the built one accepts"
+                       (and (funcall built patient) (funcall loaded patient))
+                       "the Patient example was rejected")
+                 (list "cache: the loaded validator rejects another type"
+                       (not (funcall loaded observation))
+                       "an Observation passed as Patient")
+                 (list "cache: another stamp empties the directory"
+                       (null (directory (merge-pathnames "*.fasl" directory)))
+                       "compiled files survived a changed stamp")))
+      (uiop:delete-directory-tree directory :validate t
+                                            :if-does-not-exist :ignore))))
