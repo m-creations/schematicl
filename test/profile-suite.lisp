@@ -2013,6 +2013,14 @@
                                         :stamp-lines '("another version"))
            (list (list "cache: bodies are written" (plusp written)
                        "nothing was written")
+                 (list "cache: an object in a body leaves the form"
+                       (let ((table (make-hash-table)))
+                         (multiple-value-bind (body objects)
+                             (fhirprofile::lift-objects
+                              `(f ,table '(1 ,table) '(2 "s")))
+                           (and (equalp objects (vector table (list 1 table)))
+                                (fhirprofile::form-key body))))
+                       "the form kept an object or lost its key")
                  (list "cache: a second build compiles nothing"
                        (zerop compiled-again)
                        (format nil "~D bodies compiled again" compiled-again))

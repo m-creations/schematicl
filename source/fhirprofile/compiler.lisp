@@ -153,8 +153,9 @@
 (defvar *walker-constraint-propagation* nil)
 
 (defun maker-form (body)
-  `(lambda (sfns pfns)
-     (declare (ignorable sfns pfns))
+  `(lambda (sfns pfns objects)
+     (declare (ignorable sfns pfns objects)
+              (type simple-vector objects))
      (lambda (node tape words strings)
        (declare (ignorable node tape words strings)
                 ;; without these the tape words are boxed
@@ -171,19 +172,51 @@
        ,body)))
 
 (defun %compile-context-maker (body)
-  (let* ((form (maker-form body))
-         (key (and *code-cache* (form-key form))))
-    (or (and key (cached-maker key))
-        (let ((maker
-                (let (;; (compilation-speed 3) does not switch SBCL's
-                      ;; constraint propagation off (SBCL 2.6.0: it is
-                      ;; 45% of the validator compile, measured); this
-                      ;; does.
-                      (sb-c::*constraint-propagate*
-                        *walker-constraint-propagation*))
-                  (compile nil form))))
-          (when key (remember-maker key form maker))
-          maker))))
+  (multiple-value-bind (body objects) (lift-objects body)
+    (let* ((form (maker-form body))
+           (key (and *code-cache* (form-key form)))
+           (maker
+             (or (and key (cached-maker key))
+                 (let ((maker
+                         (let (;; (compilation-speed 3) does not switch
+                               ;; SBCL's constraint propagation off
+                               ;; (SBCL 2.6.0: it is 45% of the
+                               ;; validator compile, measured); this
+                               ;; does.
+                               (sb-c::*constraint-propagate*
+                                 *walker-constraint-propagation*))
+                           (compile nil form))))
+                   (when key (remember-maker key form maker))
+                   maker))))
+      (lambda (sfns pfns)
+        (funcall (the function maker) sfns pfns objects)))))
+
+(defun form-literal-p (x)
+  (typecase x
+    (cons (and (form-literal-p (car x)) (form-literal-p (cdr x))))
+    ((or symbol number character string
+         (simple-array (unsigned-byte 8) (*)) simple-bit-vector)
+     t)
+    (simple-vector (every #'form-literal-p x))))
+
+(defun lift-objects (body)
+  (let ((objects '()) (count 0))
+    (labels ((lift (x)
+               (push x objects)
+               (prog1 `(svref objects ,count) (incf count)))
+             (walk (x)
+               (cond ((and (consp x) (eq (car x) 'quote)
+                           (consp (cdr x)) (null (cddr x)))
+                      (if (form-literal-p (second x)) x (lift (second x))))
+                     ((consp x)
+                      (let ((head (walk (car x))) (tail (walk (cdr x))))
+                        (if (and (eq head (car x)) (eq tail (cdr x)))
+                            x
+                            (cons head tail))))
+                     ((form-literal-p x) x)
+                     (t (lift x)))))
+      (let ((body (walk body)))
+        (values body (coerce (nreverse objects) 'simple-vector))))))
 
 (defstruct (code-cache (:constructor %make-code-cache (directory)))
   "Compiled context bodies of one directory."
