@@ -32,10 +32,20 @@
                                       (#\t #\Tab) (#\f #\Page)
                                       (#\` #\`) (#\' #\') (#\" #\")
                                       (#\\ #\\) (#\/ #\/)
-                                      (#\u (let ((code (parse-integer
-                                                        source :start i
-                                                        :end (+ i 4)
-                                                        :radix 16)))
+                                      (#\u (let ((code
+                                                   ;; four hexadecimal
+                                                   ;; digits; PARSE-INTEGER
+                                                   ;; alone takes a sign
+                                                   (and (<= (+ i 4) (length source))
+                                                        (every (lambda (char)
+                                                                 (digit-char-p char 16))
+                                                               (subseq source i (+ i 4)))
+                                                        (parse-integer
+                                                         source :start i
+                                                         :end (+ i 4)
+                                                         :radix 16))))
+                                             (unless code
+                                               (fp-fail "bad escape \\u"))
                                              (incf i 4)
                                              (code-char code)))
                                       (t (fp-fail "bad escape \\~A" escape)))

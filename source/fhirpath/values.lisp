@@ -275,6 +275,25 @@
           (when (and left-scale right-scale (equal left-scale right-scale))
             (values left-value right-value))))))
 
+(defun quantity-order-values (left right)
+  (let ((left-months (calendar-months (quantity-unit left)))
+        (right-months (calendar-months (quantity-unit right))))
+    (unless (and left-months right-months (/= left-months right-months))
+      (quantity-compare-values left right))))
+
+(defun quantity-equivalence-values (left right)
+  (flet ((definite (quantity)
+           (let ((months (calendar-months (quantity-unit quantity))))
+             (if months
+                 (make-quantity (quantity-value quantity)
+                                (if (= months 12) "a" "mo")
+                                (quantity-precision quantity))
+                 quantity))))
+    (if (eq (and (calendar-months (quantity-unit left)) t)
+            (and (calendar-months (quantity-unit right)) t))
+        (quantity-compare-values left right)
+        (quantity-compare-values (definite left) (definite right)))))
+
 (defparameter +unit-component-index+
   '(("year" . 0) ("month" . 1) ("week" . 2) ("day" . 2)
     ("hour" . 3) ("minute" . 4) ("second" . 5) ("millisecond" . 5)))

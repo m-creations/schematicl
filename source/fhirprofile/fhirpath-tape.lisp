@@ -154,6 +154,11 @@
         ;; plain key lookup, not an error: refuse instead of lowering
         ;; the throw an invariant would want
         (when *condition-root* (lbail))
+        ;; what a contained resource or a Bundle's entry declares is
+        ;; known only when its resourceType is read, which the
+        ;; interpreter does; nothing can be said here
+        (when (member ctype '("Resource" "DomainResource") :test #'string=)
+          (lbail))
         ;; strict model navigation: an undeclared element on a known
         ;; context errors per OBJECT item — which passes the
         ;; invariant. Non-object items navigate to empty silently.
@@ -733,6 +738,12 @@
                     ;; have no stream lowering, and the fallback behind
                     ;; the partial one materialised every bundle
                     (push `(tape-bdl-7-p words strings ,item-var) forms))
+                   ((string= key "dom-2")
+                    ;; contained.contained.empty(): the general
+                    ;; lowering cannot step below a resource of
+                    ;; unknown type, and the fallback would
+                    ;; materialise every resource for one member scan
+                    (push `(tape-dom-2-p words strings ,item-var) forms))
                    ((string= key "dom-3")
                     ;; statically a pass, in both tiers: the
                     ;; interpreter errors on every evaluation with

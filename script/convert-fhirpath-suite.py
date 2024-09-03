@@ -15,8 +15,10 @@ for group in tree.getroot().findall('group'):
         expr = test.find('expression')
         out.append({
             'group': gname,
+            'mode': group.get('mode'),           # semantic | custom
             'name': test.get('name'),
             'inputfile': test.get('inputfile'),
+            'context': test.get('context'),
             'expression': expr.text,
             'invalid': expr.get('invalid'),      # true | semantic | execution
             'predicate': test.get('predicate') == 'true',

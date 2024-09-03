@@ -68,8 +68,10 @@
   value)
 
 (defun node-type (item)
-  (or (and *types* (annotatable-p item) (gethash item *types*))
-      (and (hash-table-p item) (gethash "resourceType" item))))
+  (or (and (hash-table-p item)
+           (let ((type (gethash "resourceType" item)))
+             (and (stringp type) type)))
+      (and *types* (annotatable-p item) (gethash item *types*))))
 
 (defun to-fp (raw)
   (cond ((floatp raw) (make-fp-decimal (rationalize raw)))
@@ -345,7 +347,7 @@
           ((and (temporal-p left) (temporal-p right))
            (eql 0 (temporal-compare left right)))
           ((and (quantity-p left) (quantity-p right))
-           (multiple-value-bind (lv rv) (quantity-compare-values left right)
+           (multiple-value-bind (lv rv) (quantity-equivalence-values left right)
              (and lv
                   (let* ((precision (min (apparent-precision nil lv)
                                          (apparent-precision nil rv)))
@@ -383,12 +385,11 @@
            (let ((order (temporal-compare left right)))
              (if (eq order :empty) :empty (compare-order op order))))
           ((and (quantity-p left) (quantity-p right))
-           (multiple-value-bind (lv rv) (quantity-compare-values left right)
+           (multiple-value-bind (lv rv) (quantity-order-values left right)
              (if lv
                  (funcall (ecase op (< #'<) (> #'>) (<= #'<=) (>= #'>=))
                           lv rv)
-                 (fp-fail "cannot compare quantities with units ~A and ~A"
-                          (quantity-unit left) (quantity-unit right)))))
+                 :empty)))
           (t (fp-fail "cannot compare ~S and ~S" left right)))))
 
 (defun compare-order (op order)
@@ -452,11 +453,30 @@
        (quantity-add op left right))
       (t (fp-fail "cannot apply ~A to ~S and ~S" op left right)))))
 
-(defun type-match-p (value name &key exact-primitives)
+(defun navigated-ast-p (ast)
+  (and (consp ast)
+       (case (first ast)
+         ((:root :path) t)
+         (:index (navigated-ast-p (second ast)))
+         (:call (and (member (third ast)
+                             '("first" "last" "single" "tail" "skip" "take"
+                               "where")
+                             :test #'string=)
+                     (navigated-ast-p (second ast))))
+         (t nil))))
+
+(defun unannotated-primitive-p (value)
+  (or (member value '(t nil)) (integerp value)))
+
+(defun type-match-p (value name &key exact-primitives navigated)
   (let* ((dot (position #\. name))
          (namespace (when dot (subseq name 0 dot)))
          (local (if dot (subseq name (1+ dot)) name)))
     (cond
+      ((and navigated *model* (unannotated-primitive-p value)
+            (or (equal namespace "System")
+                (and (null namespace) (upper-case-p (char local 0)))))
+       nil)
       ((or (null namespace) (string= namespace "System"))
        (or (cond ((string= local "Boolean") (member value '(t nil)))
                  ((string= local "Integer") (integerp value))
@@ -594,7 +614,9 @@
      (multiple-value-bind (value presentp)
          (singleton (feval (second ast)) "is" :nulls t)
        (if presentp
-           (list (and (type-match-p value (third ast)) t))
+           (list (and (type-match-p value (third ast)
+                                    :navigated (navigated-ast-p (second ast)))
+                      t))
            '())))
     (:as
      (check-type-name (third ast))
@@ -836,7 +858,10 @@
            (let ((type (check-type-name (type-name-from-ast (first args)))))
              (multiple-value-bind (value presentp) (singleton base "is" :nulls t)
                (if presentp
-                   (list (and (type-match-p value type) t))
+                   (list (and (type-match-p
+                               value type
+                               :navigated (navigated-ast-p base-ast))
+                              t))
                    '()))))
           (:|as|
            (let ((type (check-type-name (type-name-from-ast (first args)))))
@@ -931,13 +956,15 @@
                   (start (required (earg 0) "substring")))
              (if (< -1 start (length string))
                  (if (rest args)
-                     ;; an empty length propagates, like any empty argument
+                     ;; an empty length is no length: the rest of the
+                     ;; string; a negative one takes nothing
                      (multiple-value-bind (count presentp)
                          (singleton (earg 1) "substring")
-                       (if presentp
-                           (list (subseq string start
-                                         (min (length string) (+ start count))))
-                           '()))
+                       (list (if presentp
+                                 (subseq string start
+                                         (min (length string)
+                                              (+ start (max 0 count))))
+                                 (subseq string start))))
                      (list (subseq string start)))
                  '())))
           (:|startsWith|
@@ -1108,12 +1135,28 @@
                                       (fp-decimal-precision bound))))))
                        ((temporal-p value)
                         (emit (temporal-boundary value which target)))
+                       ;; a date or time of the resource is a string
+                       ;; until something asks for its value
+                       ((and (stringp value)
+                             (ignore-errors (parse-temporal value)))
+                        (emit (temporal-boundary
+                               ;; a dateTime that holds a date only is
+                               ;; still a point in time
+                               (parse-temporal
+                                (if (and (member (node-type value)
+                                                 '("dateTime" "instant")
+                                                 :test #'equal)
+                                         (not (find #\T value)))
+                                    (concatenate 'string value "T")
+                                    value))
+                               which target)))
                        (t (fp-fail "~A: unsupported operand" name)))))))
           (:|type|
            (loop for item in base
                  collect (let ((info (make-hash-table :test 'equal)))
                            (multiple-value-bind (namespace local)
-                               (value-type-info item)
+                               (value-type-info
+                                item (navigated-ast-p base-ast))
                              (setf (gethash "namespace" info) namespace
                                    (gethash "name" info) local))
                            info)))
@@ -1160,6 +1203,9 @@
                  (split-on-string string separator))))
           (:|join|
            (let ((separator (if args (singleton (earg 0) "join") "")))
+             ;; nothing to join is nothing, where one empty string
+             ;; joins to itself
+             (unless base (return-from call-function '()))
              (list (with-output-to-string (out)
                      ;; a value context: null-valued primitives
                      ;; contribute nothing, not even a separator
@@ -1226,6 +1272,9 @@
              (list (parse-temporal (subseq (temporal-text now) 0 10)))))
           (:|timeOfDay|
            (list (parse-temporal "T00:00:00")))
+          ((:|section| :|entry| :|entryIn| :|resources| :|resourcesIn|
+            :|sameSubject| :|hasCoding|)
+           (document-function name base (mapcar #'feval args)))
           (t (fp-fail "unknown function ~A" name)))))))
 
 (defun membership-verdict (item url)
@@ -1248,6 +1297,283 @@
                (verdicts :out)
                (t :unknown))))       ; text-only concepts stay undecided
       (t (ask (gethash "system" item) (gethash "code" item))))))
+
+(defun document-parameter (collection)
+  (cond ((null collection) :ignore)
+        ((rest collection) (throw 'document-empty '()))
+        (t (first collection))))
+
+(defun coding-matches-p (coding system code &optional (version :ignore))
+  (flet ((matches (wanted key)
+           (or (eq wanted :ignore)
+               (and (stringp wanted) (equal wanted (gethash key coding))))))
+    (and (hash-table-p coding)
+         (matches system "system") (matches code "code")
+         (matches version "version"))))
+
+(defun concept-codings (concept)
+  (when (hash-table-p concept)
+    (remove-if-not #'hash-table-p (flatten-value (gethash "coding" concept)))))
+
+(defun resource-concepts (resource)
+  (loop for key in '("code" "vaccineCode" "medicationCodeableConcept"
+                     "medication")
+        for value = (gethash key resource)
+        when (hash-table-p value)
+          collect (if (hash-table-p (gethash "concept" value))
+                      (gethash "concept" value)
+                      value)))
+
+(defun resource-coded-p (resource system code)
+  (loop for concept in (resource-concepts resource)
+          thereis (some (lambda (coding) (coding-matches-p coding system code))
+                        (concept-codings concept))))
+
+(defun bundle-entries (bundle)
+  (remove-if-not #'hash-table-p (flatten-value (gethash "entry" bundle))))
+
+(defun bundle-resources (bundle)
+  (loop for entry in (bundle-entries bundle)
+        for resource = (gethash "resource" entry)
+        when (hash-table-p resource) collect resource))
+
+(defun resource-of-type-p (item type)
+  (and (hash-table-p item) (equal (gethash "resourceType" item) type)))
+
+(defun evaluation-document ()
+  (let ((resource (environment-resource *environment*)))
+    (and (resource-of-type-p resource "Bundle")
+         (equal (gethash "type" resource) "document")
+         resource)))
+
+(defun composition-entry (bundle)
+  (find-if (lambda (entry)
+             (resource-of-type-p (gethash "resource" entry) "Composition"))
+           (bundle-entries bundle)))
+
+(defun resolve-in-document (reference document)
+  (let ((composition (composition-entry document)))
+    (flet ((one (matches) (and matches (null (rest matches)) (first matches)))
+           (by-full-url (url)
+             (loop for entry in (bundle-entries document)
+                   when (and (equal (gethash "fullUrl" entry) url)
+                             (hash-table-p (gethash "resource" entry)))
+                     collect (gethash "resource" entry))))
+      (cond
+        ((not (stringp reference)) nil)
+        ((and (plusp (length reference)) (char= (char reference 0) #\#))
+         (and composition
+              (one (loop for contained
+                           in (flatten-value
+                               (gethash "contained"
+                                        (gethash "resource" composition)))
+                         when (and (hash-table-p contained)
+                                   (equal (gethash "id" contained)
+                                          (subseq reference 1)))
+                           collect contained))))
+        (t
+         (let ((reference (subseq reference 0 (position #\# reference))))
+           (if (or (search "://" reference) (eql 0 (search "urn:" reference)))
+               (one (by-full-url reference))
+               ;; relative: only against a RESTful fullUrl of the
+               ;; Composition, .../Composition/<id>
+               (let* ((own (and composition (gethash "fullUrl" composition)))
+                      (mark (and (stringp own)
+                                 (search "/Composition/" own :from-end t))))
+                 (and mark (search "://" own)
+                      (one (by-full-url
+                            (concatenate 'string (subseq own 0 (1+ mark))
+                                         reference))))))))))))
+
+(defun count-bounds (name arguments default-min default-max)
+  (let ((min (if arguments (document-parameter (first arguments)) :ignore))
+        (max (if arguments (document-parameter (second arguments)) :ignore)))
+    (when (eq min :ignore) (setf min default-min))
+    (when (eq max :ignore) (setf max default-max))
+    (when (equal max "*") (setf max nil))
+    (unless (and (integerp min) (>= min 0)
+                 (or (null max) (and (integerp max) (>= max min))))
+      (fp-fail "~A: bad bounds" name))
+    (values min max)))
+
+(defun within-bounds (items min max)
+  (and (>= (length items) min)
+       (or (null max) (<= (length items) max))
+       items))
+
+(defun composition-sections (composition)
+  (loop for section in (flatten-value (gethash "section" composition))
+        when (hash-table-p section)
+          append (cons section (composition-sections section))))
+
+(defun membership-or-fail (name concept url)
+  (ecase (membership-verdict concept url)
+    (:in t)
+    (:out nil)
+    (:unknown (fp-fail "~A: membership in ~A cannot be determined" name url))))
+
+(defun resource-in-value-set-p (name resource url)
+  (loop for concept in (resource-concepts resource)
+          thereis (and (concept-codings concept)
+                       (membership-or-fail name concept url))))
+
+(defun subject-reference (resource)
+  (let ((subjects (loop for key in '("subject" "patient")
+                        for value = (gethash key resource)
+                        append (remove-if-not #'hash-table-p
+                                              (flatten-value value)))))
+    (and subjects (null (rest subjects)) (first subjects))))
+
+(defun same-subject-p (left right)
+  (let ((left-reference (gethash "reference" left))
+        (right-reference (gethash "reference" right))
+        (left-identifier (gethash "identifier" left))
+        (right-identifier (gethash "identifier" right)))
+    (cond ((and (stringp left-reference) (stringp right-reference))
+           (string= left-reference right-reference))
+          ((and (hash-table-p left-identifier) (hash-table-p right-identifier))
+           (and (equal (gethash "system" left-identifier)
+                       (gethash "system" right-identifier))
+                (equal (gethash "value" left-identifier)
+                       (gethash "value" right-identifier))))
+          (t nil))))
+
+(defun item-codings (item)
+  ;; values: the codings of a Coding or CodeableConcept, and whether
+  ;; ITEM is one of the two at all
+  (if (not (hash-table-p item))
+      (values '() nil)
+      (let ((type (and *types* (gethash item *types*))))
+        (cond ((equal type "CodeableConcept") (values (concept-codings item) t))
+              ((equal type "Coding") (values (list item) t))
+              (type (values '() nil))
+              ((gethash "resourceType" item) (values '() nil))
+              ((nth-value 1 (gethash "coding" item))
+               (values (concept-codings item) t))
+              ((or (gethash "code" item) (gethash "system" item))
+               (values (list item) t))
+              (t (values '() nil))))))
+
+(defun document-function (name base arguments)
+  (flet ((arity (&rest allowed)
+           (unless (member (length arguments) allowed)
+             (fp-fail "~A: wrong number of arguments" name)))
+         (parameter (n)
+           (if (nth n arguments) (document-parameter (nth n arguments)) :ignore))
+         (type-parameter (n)
+           (let ((type (if (nthcdr n arguments)
+                           (document-parameter (nth n arguments))
+                           :ignore)))
+             (unless (or (eq type :ignore)
+                         (and (stringp type) (plusp (length type))
+                              (upper-case-p (char type 0))
+                              (or (null *model*)
+                                  (known-context-p *model* type))))
+               (fp-fail "~A: ~S is not a resource type" name type))
+             type))
+         (of-type (resources type)
+           (if (eq type :ignore)
+               resources
+               (remove-if-not (lambda (resource)
+                                (resource-of-type-p resource type))
+                              resources))))
+    (catch 'document-empty
+      (cond
+        ((string= name "section")
+         (arity 2 4)
+         (let ((system (parameter 0)) (code (parameter 1)))
+           (multiple-value-bind (min max) (count-bounds name (cddr arguments) 1 1)
+             (loop for item in base
+                   for composition
+                     = (cond ((resource-of-type-p item "Composition") item)
+                             ((resource-of-type-p item "Bundle")
+                              (let ((entry (composition-entry item)))
+                                (and entry (gethash "resource" entry)))))
+                   when composition
+                     append (within-bounds
+                             (loop for section in (composition-sections composition)
+                                   when (some (lambda (coding)
+                                                (coding-matches-p coding system code))
+                                              (concept-codings
+                                               (gethash "code" section)))
+                                     collect (annotate section "Composition.section"))
+                             min max)))))
+        ((member name '("entry" "entryIn") :test #'string=)
+         (let ((in (string= name "entryIn")))
+           (if in (arity 1 3) (arity 2 4))
+           (let ((system (parameter 0))
+                 (code (if in :ignore (parameter 1)))
+                 (document (evaluation-document)))
+             (multiple-value-bind (min max)
+                 (count-bounds name (nthcdr (if in 1 2) arguments) 0 nil)
+               (when (and in (eq system :ignore)) (throw 'document-empty '()))
+               (loop for section in base
+                     when (hash-table-p section)
+                       append (within-bounds
+                               (loop for entry in (flatten-value
+                                                   (gethash "entry" section))
+                                     for resource
+                                       = (and document (hash-table-p entry)
+                                              (resolve-in-document
+                                               (gethash "reference" entry)
+                                               document))
+                                     when (and resource
+                                               (if in
+                                                   (resource-in-value-set-p
+                                                    name resource system)
+                                                   (resource-coded-p
+                                                    resource system code)))
+                                       collect resource)
+                               min max))))))
+        ((member name '("resources" "resourcesIn") :test #'string=)
+         (let ((in (string= name "resourcesIn")))
+           (if in (arity 1 2) (arity 2 3))
+           (let* ((system (parameter 0))
+                  (code (if in :ignore (parameter 1)))
+                  (type (type-parameter (if in 1 2)))
+                  (document (or (evaluation-document)
+                                (find-if (lambda (item)
+                                           (resource-of-type-p item "Bundle"))
+                                         base))))
+             (when (and in (eq system :ignore)) (throw 'document-empty '()))
+             (when (and base document)
+               (of-type (remove-if-not
+                         (lambda (resource)
+                           (if in
+                               (resource-in-value-set-p name resource system)
+                               (resource-coded-p resource system code)))
+                         (bundle-resources document))
+                        type)))))
+        ((string= name "sameSubject")
+         (arity 0 1)
+         (let* ((focus (and base (null (rest base)) (first base)))
+                (other (if arguments
+                           (let ((given (first arguments)))
+                             (and given (null (rest given)) (first given)))
+                           (let* ((document (evaluation-document))
+                                  (entry (and document
+                                              (composition-entry document))))
+                             (and entry (gethash "resource" entry)))))
+                (left (and (hash-table-p focus) (subject-reference focus)))
+                (right (and (hash-table-p other) (subject-reference other))))
+           (if (and left right)
+               (list (same-subject-p left right))
+               '())))
+        (t                              ; hasCoding
+         (arity 2 3)
+         (let ((system (parameter 0)) (code (parameter 1)) (version (parameter 2))
+               (applicable nil) (found nil))
+           (dolist (item base)
+             (multiple-value-bind (codings codedp) (item-codings item)
+               (when codedp (setf applicable t))
+               (when (some (lambda (coding)
+                             (coding-matches-p coding system code version))
+                           codings)
+                 (setf found t))))
+           (cond ((null base) '())
+                 ((not applicable)
+                  (fp-fail "hasCoding: the input holds no Coding or CodeableConcept"))
+                 (t (list found)))))))))
 
 (defun conversion-flag (converted base)
   (cond ((null base) '())
@@ -1512,13 +1838,16 @@
                  (setf start (+ hit (length pattern)))
               finally (write-string string out :start start)))))
 
-(defun value-type-info (item)
+(defun value-type-info (item &optional navigated)
   ;; a navigated value knows its declared FHIR type — the same
   ;; annotation is/as read; literals carry none and stay System
   (let ((annotated (and *types* (annotatable-p item) (gethash item *types*))))
     (when annotated
       (return-from value-type-info (values "FHIR" annotated))))
-  (cond ((member item '(t nil)) (values "System" "Boolean"))
+  (cond ((and navigated *model* (member item '(t nil)))
+         (values "FHIR" "boolean"))
+        ((and navigated *model* (integerp item)) (values "FHIR" "integer"))
+        ((member item '(t nil)) (values "System" "Boolean"))
         ((integerp item) (values "System" "Integer"))
         ((fp-decimal-p item) (values "System" "Decimal"))
         ((stringp item) (values "System" "String"))
@@ -1673,12 +2002,26 @@
                                  (< (1+ index) (length string)))
                             (progn
                               (incf index)
-                              (write-char
-                               (case (char string index)
-                                 (#\n #\Newline) (#\r #\Return) (#\t #\Tab)
-                                 (t (char string index)))
-                               out)
-                              (incf index))
+                              (let ((escape (char string index))
+                                    (code (and (<= (+ index 5) (length string))
+                                               (every (lambda (char)
+                                                        (digit-char-p char 16))
+                                                      (subseq string (1+ index)
+                                                              (+ index 5)))
+                                               (parse-integer
+                                                string :start (1+ index)
+                                                :end (+ index 5) :radix 16))))
+                                (cond ((and (char= escape #\u) code)
+                                       (write-char (code-char code) out)
+                                       (incf index 5))
+                                      (t
+                                       (write-char
+                                        (case escape
+                                          (#\n #\Newline) (#\r #\Return)
+                                          (#\t #\Tab)
+                                          (t escape))
+                                        out)
+                                       (incf index)))))
                             (progn (write-char char out)
                                    (incf index))))))))
         (t (fp-fail "unknown escape format ~A" format))))

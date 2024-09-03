@@ -99,7 +99,7 @@
     (and (>= (length path) (length suffix))
          (string= suffix path :start2 (- (length path) (length suffix))))))
 
-(defparameter +undecidable-root-constraints+ '("dom-2" "dom-3"))
+(defparameter +undecidable-root-constraints+ '("dom-3"))
 
 (defun root-constraint-keys (model type)
   (remove-if (lambda (key)

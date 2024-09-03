@@ -203,15 +203,11 @@
 (%skip "strict model navigation errors where fhirpath.js answers empty - load-bearing for the compiled tier's dom-3 static pass"
        "6.3_types :: ** descendants() returns resource nodes with the correct data types (1)")
 
-(%skip "join() renders non-string items instead of erroring, and joins an empty collection to the empty string"
-       "5.6_string_manipulation :: ** join string with date throws error"
-       "5.6_string_manipulation :: ** join on empty input collection")
+(%skip "join() renders non-string items instead of erroring"
+       "5.6_string_manipulation :: ** join string with date throws error")
 
 (%skip "lastIndexOf() is not implemented"
        "5.6_string_manipulation :: ** lastIndexOf on a literal string abcabc")
-
-(%skip "an empty substring length propagates empty per the spec; fhirpath.js takes the rest of the string"
-       "5.6_string_manipulation :: ** substring with empty length")
 
 (%skip "decode('hex') truncates an odd-length input instead of erroring"
        "5.6_string_manipulation :: ** uneven number of chars, so throws an error")

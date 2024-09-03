@@ -245,15 +245,14 @@
   (list
    (list "org-1 violated" (lambda () (organization "id" "x")) "org-1")
    (list "org-1 satisfied" (lambda () (organization "name" "Acme")) nil)
-   ;; dom-2 would reject this one, but it is undecidable here (see the
-   ;; probe below); what the case pins is that both tiers walk a
-   ;; contained resource's own contained resource alike
+   ;; dom-2 rejects a contained resource that contains one, in both
+   ;; tiers
    (list "nested contained resources"
          (lambda () (contained-patient
                      (organization "id" "o" "name" "Acme"
                                    "contained" (vector (jobj "resourceType"
                                                              "Patient")))))
-         nil)
+         "dom-2")
    (list "dom-4 contained meta.versionId"
          (lambda () (contained-patient
                      (organization "id" "o" "name" "Acme"
@@ -888,11 +887,10 @@
                        (null (fhirprofile:issues-of-severity issues :error)))
                    (format nil "~{~A~^; ~}"
                            (mapcar #'princ-to-string issues))))))
-      ;; the two root constraints both tiers skip: `contained` is typed
-      ;; Resource, which the model gives no elements, so the second
-      ;; navigation step errors and the constraint degrades to a pass.
-      ;; An engine that learns to navigate resource-typed nodes fails
-      ;; this check, and +UNDECIDABLE-ROOT-CONSTRAINTS+ shrinks.
+      ;; the root constraint both tiers skip: its evaluation errors
+      ;; whenever `contained` is present and so degrades to a pass.
+      ;; An engine that learns to answer it fails this check, and
+      ;; +UNDECIDABLE-ROOT-CONSTRAINTS+ shrinks.
       (let ((resource (funcall (second (find "nested contained resources"
                                              +root-cases+
                                              :key #'first :test #'string=))))

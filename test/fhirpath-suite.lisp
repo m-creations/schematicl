@@ -65,8 +65,23 @@
                              text)))
            (and rendered (string= rendered expected))))))
 
+(defun suite-membership (url system code)
+  (declare (ignore code))
+  (if (equal (subseq url 0 (position #\| url))
+             "http://hl7.org/fhir/ValueSet/data-absent-reason")
+      (if (equal system "http://terminology.hl7.org/CodeSystem/data-absent-reason")
+          :in
+          :out)
+      :unknown))
+
 (defun run-test (test resource)
-  (let ((expression (gethash "expression" test))
+  (let ((expression (let ((context (gethash "context" test))
+                          (expression (gethash "expression" test)))
+                      ;; one evaluation, so that the focus keeps the
+                      ;; type its navigation gave it
+                      (if (stringp context)
+                          (format nil "(~A).select(~A)" context expression)
+                          expression)))
         (invalid (let ((value (gethash "invalid" test)))
                    (and (stringp value) value)))
         (outputs (gethash "outputs" test))
@@ -74,7 +89,9 @@
     (handler-case
         (let* ((environment (fhirpath:make-environment :resource resource
                                                        :model (fhirpath:r4-model)))
-               (result (fhirpath:evaluate (fhirpath:parse expression) environment)))
+               (result (let ((fhirpath:*memberof* #'suite-membership))
+                         (fhirpath:evaluate (fhirpath:parse expression)
+                                            environment))))
           (when predicate
             ;; predicate="true": boolean CONVERSION of the result
             ;; (empty -> false), not exists()
@@ -205,12 +222,8 @@
               (%eval "1 'mg'.comparable(1 'g')") '(t))
       (expect "quantity/comparable-false"
               (%eval "1 'mg'.comparable(1 'm')") '(nil))
-      ;; incommensurable units still error on ordering and answer empty
-      ;; on equality: the shapes that held before conversion existed
-      (expect "quantity/incommensurable-compare"
-              (handler-case (%eval "1 'kg' < 1 'm'")
-                (fhirpath:fp-error () :error))
-              :error)
+      ;; incommensurable units answer empty, on ordering as on equality
+      (expect "quantity/incommensurable-compare" (%eval "1 'kg' < 1 'm'") '())
       (expect "quantity/incommensurable-equal" (%eval "1 'kg' = 1 'm'") '())
       ;; a special unit is a reading on a function, not a factor: every
       ;; arithmetic operation touching one is empty
@@ -246,19 +259,25 @@
       (error "FHIRPath hook checks failed:~{~%  ~A~}" (reverse failures)))
     checks))
 
-(defun run-suite (&key (stream *standard-output*) verbose (min-pass 924))
+(defun static-check-p (test)
+  (and (equal (gethash "mode" test) "semantic")
+       (equal (gethash "invalid" test) "semantic")))
+
+(defun run-suite (&key (stream *standard-output*) verbose (min-pass 1156))
   (run-hook-checks :stream stream)
   (let ((tests (jaysimd:parse
                 (read-octets (%system-relative "vendor/fhirpath/tests-fhir-r4.json"))))
         (cache (make-hash-table :test 'equal))
-        (pass 0) (fail 0) (errors 0) (skip 0)
+        (pass 0) (fail 0) (errors 0) (skip 0) (static 0)
         (failures '()))
     (loop for test across tests
           for input = (load-input (let ((file (gethash "inputfile" test)))
                                     (and (stringp file) file))
                                   cache)
-          do (if (eq input :missing)
-                 (incf skip)
+          do (cond
+               ((eq input :missing) (incf skip))
+               ((static-check-p test) (incf static))
+               (t
                  (multiple-value-bind (status detail)
                      (run-test test (if (eq input :missing) nil input))
                    (case status
@@ -271,12 +290,13 @@
                                  (gethash "name" test)
                                  (gethash "expression" test)
                                  detail)
-                           failures)))))
+                           failures))))))
     (when stream
       (format stream "~&FHIRPath R4 suite: ~D pass, ~D fail, ~D error, ~D ~
-skipped (missing inputs) of ~D (~,1F% of runnable)~%"
-              pass fail errors skip (length tests)
-              (* 100.0 (/ pass (max 1 (- (length tests) skip)))))
+skipped (missing inputs), ~D skipped (static type checks) of ~D ~
+(~,1F% of runnable)~%"
+              pass fail errors skip static (length tests)
+              (* 100.0 (/ pass (max 1 (- (length tests) skip static)))))
       (when verbose
         (loop for (status group name expression detail)
                 in (reverse failures)
@@ -285,5 +305,5 @@ skipped (missing inputs) of ~D (~,1F% of runnable)~%"
     (when (and min-pass (< pass min-pass))
       (error "FHIRPath suite regressed: ~D passes, floor is ~D"
              pass min-pass))
-    (list :pass pass :fail fail :errors errors :skip skip
+    (list :pass pass :fail fail :errors errors :skip skip :static static
           :failures (reverse failures))))

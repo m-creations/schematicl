@@ -953,6 +953,33 @@
                         (setf (gethash key seen) t)))))))
             t)))))
 
+(defvar *contained-key*
+  (sb-ext:string-to-octets "contained" :external-format :utf-8))
+
+(defun tape-dom-2-p (words strings pos)
+  (flet ((holds-none-p (resource)
+           (or (not (tape-jtype-p words resource :object))
+               (let ((inner (scan-member words strings resource
+                                         *contained-key*)))
+                 (or (null inner)
+                     (eq (tape-jtype words inner) :null)
+                     (and (tape-jtype-p words inner :array)
+                          (block empty
+                            (do-tape-elements ((element index) words inner)
+                              (declare (ignorable index))
+                              (unless (eq (tape-jtype words element) :null)
+                                (return-from empty nil)))
+                            t)))))))
+    (let ((contained (scan-member words strings pos *contained-key*)))
+      (cond ((null contained) t)
+            ((tape-jtype-p words contained :array)
+             (block scan
+               (do-tape-elements ((element index) words contained)
+                 (declare (ignorable index))
+                 (unless (holds-none-p element) (return-from scan nil)))
+               t))
+            (t (holds-none-p contained))))))
+
 (defun tape-ele-1-p (words strings pos)
   (let ((count (container-count words pos)))
     (or (> count 1)
