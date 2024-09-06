@@ -68,7 +68,7 @@
     (if (not (probe-file (merge-pathnames "profiles-types.json" cache)))
         (progn
           (format t "~&model: r4 parity SKIPPED — no vendor/fhir-spec/r4 ~
-                     (run script/extract-fhir-model.py to populate it)~%")
+                     (run script/extract-fhir-model.lisp to populate it)~%")
           0)
         (let* ((definitions
                  (append (bundle-resources (merge-pathnames "profiles-types.json"
