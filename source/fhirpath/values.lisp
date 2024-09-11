@@ -122,16 +122,20 @@
         while end))
 
 (defun parse-decimal-rational (string)
-  (let ((dot (position #\. string)))
-    (if dot
-        (let* ((integer-part (if (zerop dot)
-                                 0
-                                 (parse-integer string :end dot)))
-               (fraction (subseq string (1+ dot)))
-               (scale (expt 10 (length fraction))))
-          (values (+ integer-part (/ (parse-integer fraction) scale))
-                  (length fraction)))
-        (values (parse-integer string) 0))))
+  (if (and (plusp (length string)) (char= (char string 0) #\-))
+      (multiple-value-bind (value digits)
+          (parse-decimal-rational (subseq string 1))
+        (values (- value) digits))
+      (let ((dot (position #\. string)))
+        (if dot
+            (let* ((integer-part (if (zerop dot)
+                                     0
+                                     (parse-integer string :end dot)))
+                   (fraction (subseq string (1+ dot)))
+                   (scale (expt 10 (length fraction))))
+              (values (+ integer-part (/ (parse-integer fraction) scale))
+                      (length fraction)))
+            (values (parse-integer string) 0)))))
 
 (defun temporal-compare (left right)
   (when (and (member (temporal-kind left) '(:datetime :time))

@@ -19,8 +19,8 @@ with the model of FHIR release 4 for typed navigation."
                          (test-op "schematicl-fhirpath/fhirpathjs"))))
 
 (defsystem "schematicl-fhirpath/test"
-  :description "Runs the FHIRPath test suite of FHIR release 4 and the
-checks of the model."
+  :description "Runs the FHIRPath test suites of FHIR release 4 and
+release 5 and the checks of the model."
   :author "m-creations GmbH"
   :licence "AGPL-3.0-or-later"
   :depends-on ("schematicl-fhirpath")

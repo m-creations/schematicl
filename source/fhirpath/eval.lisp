@@ -26,6 +26,11 @@
 (defvar *shadows* nil)                  ; primitive value -> _name object (eq)
 (defvar *unordered* nil)                ; collection -> T (eq), see MARK-UNORDERED
 (defvar *nulls* nil)                    ; _name shadow object -> NULL-ITEM (eq)
+(defvar *defined* '())                  ; defineVariable(): name -> collection
+
+;;; The focus of the second argument of defineVariable() is a whole
+;;; collection, where *THIS* otherwise holds one item.
+(defstruct (whole (:constructor make-whole (items))) items)
 
 (defvar *null-items* t
   "True when a primitive without a value is an item of a collection.")
@@ -44,7 +49,8 @@
                    (make-hash-table :test 'eq)))
         (*shadows* (make-hash-table :test 'eq))
         (*nulls* (make-hash-table :test 'eq))
-        (*unordered* (make-hash-table :test 'eq)))
+        (*unordered* (make-hash-table :test 'eq))
+        (*defined* '()))
     ;; $this outside any iteration is the evaluation context
     (let ((*this* (if focusp focus (environment-resource environment))))
       (when (and focusp focus-type)
@@ -579,7 +585,9 @@
   (ecase (first ast)
     (:lit (list (second ast)))
     (:empty '())
-    (:this (if *this* (list *this*) '()))
+    (:this (cond ((whole-p *this*) (whole-items *this*))
+                 (*this* (list *this*))
+                 (t '())))
     (:index-var (if *index-var* (list *index-var*) '()))
     (:total (or *total* '()))
     (:env (env-value (second ast)))
@@ -629,10 +637,10 @@
     (:op (binary-op (second ast) (third ast) (fourth ast)))))
 
 (defun context-collection ()
-  (if *this*
-      (list *this*)
-      (let ((resource (environment-resource *environment*)))
-        (if resource (list resource) '()))))
+  (cond ((whole-p *this*) (whole-items *this*))
+        (*this* (list *this*))
+        (t (let ((resource (environment-resource *environment*)))
+             (if resource (list resource) '())))))
 
 (defun environment-root (environment)
   (let ((root (environment-root-resource environment)))
@@ -640,6 +648,17 @@
            (setf (environment-root-resource environment) (funcall root)))
           (root root)
           (t (environment-resource environment)))))
+
+(defun resolve-fragment (id)
+  (let ((root (environment-root *environment*)))
+    (cond ((not (hash-table-p root)) '())
+          ((string= id "") (list root))
+          (t (let ((contained (gethash "contained" root)))
+               (and (vectorp contained)
+                    (loop for resource across contained
+                          when (and (hash-table-p resource)
+                                    (equal (gethash "id" resource) id))
+                            collect resource)))))))
 
 (defun env-value (name)
   (let ((resource (environment-resource *environment*)))
@@ -657,9 +676,15 @@
           ((and (> (length name) 4) (string= "ext-" name :end2 4))
            (list (concatenate 'string "http://hl7.org/fhir/StructureDefinition/"
                               (subseq name 4))))
+          ((assoc name *defined* :test #'string=)
+           (cdr (assoc name *defined* :test #'string=)))
           (t (multiple-value-bind (value presentp)
                  (gethash name (environment-vars *environment*))
                (if presentp value (fp-fail "unknown variable %~A" name)))))))
+
+(defun feval-scoped (ast)
+  (let ((*defined* *defined*))
+    (feval ast)))
 
 (defun unary-minus (collection)
   (multiple-value-bind (value presentp) (singleton collection "unary -")
@@ -675,26 +700,26 @@
 
 (defun binary-op (op left-ast right-ast)
   (case op
-    (and (let ((left (boolean-value (feval left-ast)))
-               (right (boolean-value (feval right-ast))))
+    (and (let ((left (boolean-value (feval-scoped left-ast)))
+               (right (boolean-value (feval-scoped right-ast))))
            (from-tribool
             (cond ((or (eq left nil) (eq right nil)) nil)
                   ((or (eq left :empty) (eq right :empty)) :empty)
                   (t t)))))
-    (or (let ((left (boolean-value (feval left-ast)))
-              (right (boolean-value (feval right-ast))))
+    (or (let ((left (boolean-value (feval-scoped left-ast)))
+              (right (boolean-value (feval-scoped right-ast))))
           (from-tribool
            (cond ((or (eq left t) (eq right t)) t)
                  ((or (eq left :empty) (eq right :empty)) :empty)
                  (t nil)))))
-    (xor (let ((left (boolean-value (feval left-ast)))
-               (right (boolean-value (feval right-ast))))
+    (xor (let ((left (boolean-value (feval-scoped left-ast)))
+               (right (boolean-value (feval-scoped right-ast))))
            (from-tribool
             (if (or (eq left :empty) (eq right :empty))
                 :empty
                 (not (eq left right))))))
-    (implies (let ((left (boolean-value (feval left-ast)))
-                   (right (boolean-value (feval right-ast))))
+    (implies (let ((left (boolean-value (feval-scoped left-ast)))
+                   (right (boolean-value (feval-scoped right-ast))))
                (from-tribool
                 (cond ((eq left nil) t)
                       ((eq right t) t)
@@ -702,14 +727,14 @@
                       ((eq right :empty) :empty)
                       (t right)))))
     (\| (let ((merged '()))
-          (dolist (item (append (feval left-ast) (feval right-ast)))
+          (dolist (item (append (feval-scoped left-ast) (feval-scoped right-ast)))
             (unless (member item merged
                             :test (lambda (a b) (eq t (fp-equal a b))))
               (push item merged)))
           (nreverse merged)))
     ((= != ~ !~)
-     (let ((left (feval left-ast))
-           (right (feval right-ast)))
+     (let ((left (feval-scoped left-ast))
+           (right (feval-scoped right-ast)))
        (case op
          (= (from-tribool (collection-equal left right)))
          (!= (from-tribool
@@ -718,8 +743,8 @@
          (~ (list (collection-equivalent left right)))
          (!~ (list (not (collection-equivalent left right)))))))
     ((in contains-op)
-     (let ((needle (feval (if (eq op 'in) left-ast right-ast)))
-           (haystack (feval (if (eq op 'in) right-ast left-ast))))
+     (let ((needle (feval-scoped (if (eq op 'in) left-ast right-ast)))
+           (haystack (feval-scoped (if (eq op 'in) right-ast left-ast))))
        (multiple-value-bind (item presentp) (singleton needle "in" :nulls t)
          (cond ((not presentp) '())
                ((member item haystack
@@ -728,36 +753,48 @@
                (t '(nil))))))
     ((< > <= >=)
      (multiple-value-bind (left presentp-l)
-         (singleton (feval left-ast) "comparison")
+         (singleton (feval-scoped left-ast) "comparison")
        (multiple-value-bind (right presentp-r)
-           (singleton (feval right-ast) "comparison")
+           (singleton (feval-scoped right-ast) "comparison")
          (if (and presentp-l presentp-r)
              (from-tribool (fp-compare op left right))
              '()))))
     ((+ - * / div mod)
      (multiple-value-bind (left presentp-l)
-         (singleton (feval left-ast) "arithmetic")
+         (singleton (feval-scoped left-ast) "arithmetic")
        (multiple-value-bind (right presentp-r)
-           (singleton (feval right-ast) "arithmetic")
+           (singleton (feval-scoped right-ast) "arithmetic")
          (if (and presentp-l presentp-r)
              (let ((result (fp-arith op left right)))
                (if (eq result :empty) '() (list result)))
              '()))))
-    (& (let ((left (singleton (feval left-ast) "&"))
-             (right (singleton (feval right-ast) "&")))
+    (& (let ((left (singleton (feval-scoped left-ast) "&"))
+             (right (singleton (feval-scoped right-ast) "&")))
          (list (concatenate 'string
                             (if (stringp left) left "")
                             (if (stringp right) right "")))))
     (t (fp-fail "unknown operator ~A" op))))
 
+(defun distinct-items (items)
+  (let ((result '()) (decidable t))
+    (dolist (item items (values (nreverse result) decidable))
+      (unless (member item result
+                      :test (lambda (a b)
+                              (let ((equal (fp-equal a b)))
+                                (when (and (eq equal :empty)
+                                           (temporal-p a) (temporal-p b))
+                                  (setf decidable nil))
+                                (eq t equal))))
+        (push item result)))))
+
 (defun feval-with (item index thunk-ast)
-  (let ((*this* item) (*index-var* index))
+  (let ((*this* item) (*index-var* index) (*defined* *defined*))
     (feval thunk-ast)))
 
 (defun call-function (name base-ast &rest args)
   (let ((base (if (eq base-ast :context) (context-collection)
                   (feval base-ast))))
-    (macrolet ((earg (n) `(feval (nth ,n args))))
+    (macrolet ((earg (n) `(feval-scoped (nth ,n args))))
       (flet ((required (collection what)
                ;; empty argument/focus propagates
                (multiple-value-bind (value presentp)
@@ -818,14 +855,11 @@
                                                 (eq t (fp-equal a b))))))))
           (:|count| (list (length base)))
           (:|distinct|
-           (let ((result '()))
-             (dolist (item base (nreverse result))
-               (unless (member item result
-                               :test (lambda (a b) (eq t (fp-equal a b))))
-                 (push item result)))))
+           (multiple-value-bind (items decidable) (distinct-items base)
+             (and decidable items)))
           (:|isDistinct|
-           (list (= (length base)
-                    (length (call-function "distinct" base-ast)))))
+           (multiple-value-bind (items decidable) (distinct-items base)
+             (and decidable (list (= (length base) (length items))))))
           (:|where|
            (loop for item in base for index from 0
                  when (eq t (boolean-value (feval-with item index
@@ -909,9 +943,10 @@
            (when (rest base)
              (fp-fail "iif focus must be a singleton"))
            (let ((*this* (or (first base) *this*)))
-             (let ((condition (strict-boolean (feval (first args)) "iif")))
-               (cond ((eq condition t) (feval (second args)))
-                     ((cddr args) (feval (third args)))
+             (let ((condition (strict-boolean (feval-scoped (first args))
+                                              "iif")))
+               (cond ((eq condition t) (feval-scoped (second args)))
+                     ((cddr args) (feval-scoped (third args)))
                      (t '())))))
           (:|not|
            (let ((value (boolean-value base)))
@@ -1100,6 +1135,20 @@
                       (not (and (vectorp (first base))
                                 (not (stringp (first base))))))))
           (:|trace| base)
+          (:|defineVariable|
+           (let ((name (required (earg 0) "defineVariable")))
+             (when (or (not (stringp name))
+                       (assoc name *defined* :test #'string=)
+                       (ignore-errors (env-value name) t))
+               (fp-fail "defineVariable: %~A is already defined" name))
+             (let ((value (if (rest args)
+                              (let ((*this* (if (and base (null (rest base)))
+                                                (first base)
+                                                (make-whole base))))
+                                (feval-scoped (second args)))
+                              base)))
+               (push (cons name value) *defined*))
+             base))
           (:|conformsTo|
            (let ((url (required (earg 0) "conformsTo")))
              (multiple-value-bind (value presentp)
@@ -1188,7 +1237,7 @@
                                       :key #'car)))
                (stable-sort (copy-list base) #'natural-less)))
           (:|aggregate|
-           (let ((*total* (if (rest args) (feval (second args)) '())))
+           (let ((*total* (if (rest args) (feval-scoped (second args)) '())))
              (loop for item in base for index from 0
                    do (setf *total* (feval-with item index (first args))))
              *total*))
@@ -1250,8 +1299,11 @@
                                         (let ((value (gethash "reference"
                                                               item)))
                                           (and (stringp value) value))))
-                 when (and reference *resolver*)
-                   append (funcall *resolver* reference)))
+                 when reference
+                   append (cond ((and (plusp (length reference))
+                                      (char= (char reference 0) #\#))
+                                 (resolve-fragment (subseq reference 1)))
+                                (*resolver* (funcall *resolver* reference)))))
           (:|memberOf|
            (let ((url (required (earg 0) "memberOf")))
              (loop for item in base

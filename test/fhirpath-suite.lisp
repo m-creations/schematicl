@@ -17,6 +17,13 @@
       (read-sequence octets in)
       octets)))
 
+(defvar *input-directory* "vendor/fhirpath/input/")
+
+(defvar *model* nil)
+
+(defun suite-model ()
+  (or *model* (fhirpath:r4-model)))
+
 (defun load-input (name cache)
   (when name
     (let* ((base (if (and (> (length name) 4)
@@ -24,7 +31,8 @@
                      (concatenate 'string (subseq name 0 (- (length name) 4))
                                   ".json")
                      name))
-           (path (%system-relative (format nil "vendor/fhirpath/input/~A" base))))
+           (path (%system-relative
+                  (concatenate 'string *input-directory* base))))
       (multiple-value-bind (cached presentp) (gethash base cache)
         (cond (presentp cached)
               ((probe-file path)
@@ -88,7 +96,7 @@
         (predicate (gethash "predicate" test)))
     (handler-case
         (let* ((environment (fhirpath:make-environment :resource resource
-                                                       :model (fhirpath:r4-model)))
+                                                       :model (suite-model)))
                (result (let ((fhirpath:*memberof* #'suite-membership))
                          (fhirpath:evaluate (fhirpath:parse expression)
                                             environment))))
@@ -263,12 +271,11 @@
   (and (equal (gethash "mode" test) "semantic")
        (equal (gethash "invalid" test) "semantic")))
 
-(defun run-suite (&key (stream *standard-output*) verbose (min-pass 1156))
-  (run-hook-checks :stream stream)
-  (let ((tests (jaysimd:parse
-                (read-octets (%system-relative "vendor/fhirpath/tests-fhir-r4.json"))))
+(defun run-release (label tests-file min-pass stream verbose
+                    &optional listed)
+  (let ((tests (jaysimd:parse (read-octets (%system-relative tests-file))))
         (cache (make-hash-table :test 'equal))
-        (pass 0) (fail 0) (errors 0) (skip 0) (static 0)
+        (pass 0) (fail 0) (errors 0) (skip 0) (static 0) (known 0)
         (failures '()))
     (loop for test across tests
           for input = (load-input (let ((file (gethash "inputfile" test)))
@@ -280,11 +287,17 @@
                (t
                  (multiple-value-bind (status detail)
                      (run-test test (if (eq input :missing) nil input))
+                   (when (assoc (gethash "name" test) listed :test #'equal)
+                     (when (eq status :pass)
+                       (error "FHIRPath ~A suite: the listed case ~A passes"
+                              label (gethash "name" test)))
+                     (setf status :listed))
                    (case status
                      (:pass (incf pass))
                      (:fail (incf fail))
-                     (:error (incf errors)))
-                   (unless (eq status :pass)
+                     (:error (incf errors))
+                     (:listed (incf known)))
+                   (unless (member status '(:pass :listed))
                      (push (list status
                                  (gethash "group" test)
                                  (gethash "name" test)
@@ -292,10 +305,10 @@
                                  detail)
                            failures))))))
     (when stream
-      (format stream "~&FHIRPath R4 suite: ~D pass, ~D fail, ~D error, ~D ~
-skipped (missing inputs), ~D skipped (static type checks) of ~D ~
-(~,1F% of runnable)~%"
-              pass fail errors skip static (length tests)
+      (format stream "~&FHIRPath ~A suite: ~D pass, ~D fail, ~D error, ~D ~
+skipped (missing inputs), ~D skipped (static type checks)~
+~[~:;, ~:*~D listed~] of ~D (~,1F% of runnable)~%"
+              label pass fail errors skip static known (length tests)
               (* 100.0 (/ pass (max 1 (- (length tests) skip static)))))
       (when verbose
         (loop for (status group name expression detail)
@@ -303,7 +316,43 @@ skipped (missing inputs), ~D skipped (static type checks) of ~D ~
               do (format stream "~A ~A/~A: ~A~@[ — ~A~]~%"
                          status group name expression detail))))
     (when (and min-pass (< pass min-pass))
-      (error "FHIRPath suite regressed: ~D passes, floor is ~D"
-             pass min-pass))
+      (error "FHIRPath ~A suite regressed: ~D passes, floor is ~D"
+             label pass min-pass))
     (list :pass pass :fail fail :errors errors :skip skip :static static
           :failures (reverse failures))))
+
+(defparameter +r5-core-package+
+  "vendor/fhir/packages/hl7.fhir.r5.core#5.0.0/")
+
+(defparameter +r5-listed+
+  '(("testPlusDate19"
+     . "adds a tenth of a second to a time written to the millisecond and expects the sum; the suite of release 4 expects the time unchanged for the same expression, and the engine follows that")
+    ("testPolymorphicsC"
+     . "expects Observation.valueQuantity to answer; testPolymorphicsB of the same file expects the same expression to be refused, which the engine does")
+    ("testPolymorphicsD"
+     . "as testPolymorphicsC, for valueString")
+    ("txTest01" . "the terminology service %terminologies is not built")
+    ("txTest02" . "the terminology service %terminologies is not built")
+    ("txTest03" . "the terminology service %terminologies is not built")))
+
+(defun r5-model ()
+  (fhirpath:build-model
+   (loop for file in (directory
+                      (merge-pathnames "StructureDefinition-*.json"
+                                       (%system-relative +r5-core-package+)))
+         collect (jaysimd:parse (read-octets file)))))
+
+(defun run-suite (&key (stream *standard-output*) verbose
+                    (min-pass 1156) (min-pass-r5 1299))
+  (run-hook-checks :stream stream)
+  (prog1 (run-release "R4" "vendor/fhirpath/tests-fhir-r4.json"
+                      min-pass stream verbose)
+    (if (and (probe-file (%system-relative +r5-core-package+))
+             (probe-file (%system-relative
+                          "vendor/fhirpath/r5/tests-fhir-r5.json")))
+        (let ((*model* (r5-model))
+              (*input-directory* "vendor/fhirpath/r5/input/"))
+          (run-release "R5" "vendor/fhirpath/r5/tests-fhir-r5.json"
+                       min-pass-r5 stream verbose +r5-listed+))
+        (format stream "~&FHIRPath R5 suite: SKIPPED, no suite or no ~A~%"
+                +r5-core-package+))))
