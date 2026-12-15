@@ -200,9 +200,9 @@
         (format out ";;;; UCUM essence data - GENERATED, do not edit.~%~
 ;;;;~%~
 ;;;; Source: source/ucum/data/ucum-essence.xml, version ~A (revision~%~
-;;;; date ~A); the Regenstrief copyright notice, licence reference and~%~
-;;;; warranty disclaimer are in LICENCES/ucum-NOTICE, the licence in~%~
-;;;; LICENCES/ucum-LICENSE.md.~%~
+;;;; date ~A); the Regenstrief copyright notice is in NOTICE, the~%~
+;;;; licence with its warranty disclaimer in~%~
+;;;; LICENSES/LicenseRef-UCUM-1.1.txt.~%~
 ;;;; Generated: ~A by script/generate-ucum-data.lisp.~%~
 ;;;;~%~
 ;;;; Every value is an exact rational. Regenerate rather than edit.~%~%~

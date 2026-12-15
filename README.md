@@ -120,4 +120,4 @@ See [CONTRIBUTING.org](./CONTRIBUTING.org).
 
 The software in this project is published under the [GNU Affero General Public License, version 3 or later](./LICENSES/AGPL-3.0-or-later.txt). m-creations GmbH also offers the library under commercial licences.
 
-We use the [REUSE specification](https://reuse.software/) to specify the licence of each file. Third-party material keeps its own copyright and licence: `REUSE.toml` names them, and their texts are in `LICENSES/`.
+We use the [REUSE specification](https://reuse.software/) to specify the licence of each file. Third-party material keeps its own copyright and licence: [NOTICE](./NOTICE) lists it, `REUSE.toml` annotates its files, and the licence texts are in `LICENSES/`.

@@ -1,0 +1,25 @@
+schematicl
+Copyright © 2023-present m-creations GmbH
+
+schematicl is published under the GNU Affero General Public License,
+version 3 or later; its text is in LICENSES/AGPL-3.0-or-later.txt.
+m-creations GmbH also offers it under commercial licences.
+
+Third-party material in this repository, with its licence; the licence
+texts are in LICENSES/, named by their SPDX identifiers.
+
+JSON Schema metaschemas, https://json-schema.org/
+  Used in:   source/jsonschema/metaschema/ (unchanged)
+  Copyright: Copyright (c) 2022 JSON Schema Specification Authors
+  Licence:   BSD-3-Clause OR AFL-3.0
+
+HL7 FHIR Release 4, https://hl7.org/fhir/R4/
+  Used in:   source/fhirpath/model/ (tables extracted from the specification)
+  Copyright: Copyright © 2011+ HL7
+  Licence:   CC0-1.0
+
+Unified Code for Units of Measure (UCUM), https://ucum.org/
+  Used in:   source/ucum/data/ (essence file, unchanged),
+             source/ucum/data.lisp (tables generated from it)
+  Copyright: Copyright © 1999-2024 Regenstrief Institute, Inc.
+  Licence:   LicenseRef-UCUM-1.1

@@ -30,3 +30,10 @@ SPDX-License-Identifier = "CC0-1.0"
 path = ["source/ucum/data/ucum-essence.xml", "source/ucum/data.lisp"]
 SPDX-FileCopyrightText = "Copyright © 1999-2024 Regenstrief Institute, Inc."
 SPDX-License-Identifier = "LicenseRef-UCUM-1.1"
+
+# NOTICE quotes the copyright of third-party material; it is not its own
+[[annotations]]
+path = "NOTICE"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 m-creations GmbH"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
