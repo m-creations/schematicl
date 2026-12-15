@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: © 2023 m-creations GmbH
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
 # schematicl
 
 JSON Schema validation for Common Lisp. A schema is compiled to native
@@ -107,7 +112,12 @@ and at the end the time `compile-schema` takes for some schemas.
 with three example resources into `vendor/`; the benchmark includes
 them when they are there.
 
+## Contributions
+
+See [CONTRIBUTING.org](./CONTRIBUTING.org).
+
 ## Licence
 
-GNU Affero General Public License, version 3 or later.
+The software in this project is published under the [GNU Affero General Public License, version 3 or later](./LICENSES/AGPL-3.0-or-later.txt). m-creations GmbH also offers the library under commercial licences.
 
+We use the [REUSE specification](https://reuse.software/) to specify the licence of each file. Third-party material keeps its own copyright and licence: `REUSE.toml` names them, and their texts are in `LICENSES/`.

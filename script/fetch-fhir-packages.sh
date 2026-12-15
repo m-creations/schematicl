@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: © 2024 m-creations GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Fetch the FHIR packages the model, profile and FHIRPath suites read
 # into vendor/fhir/packages/, each checked against its SHA-256.
 set -euo pipefail

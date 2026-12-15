@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: © 2024 m-creations GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Fetch the CQL engine test suite at the pinned commit into vendor/.
 set -euo pipefail
 commit=727219f492c0c84bf7a9c3589b1214e3b4e60667

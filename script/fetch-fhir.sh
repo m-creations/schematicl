@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: © 2023 m-creations GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Fetch the JSON Schema of FHIR release 4 and three of its official
 # example resources into vendor/, for the benchmark.
 set -euo pipefail

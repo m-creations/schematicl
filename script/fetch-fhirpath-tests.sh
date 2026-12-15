@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: © 2024 m-creations GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Fetch the FHIRPath test suites of FHIR release 4 and release 5 and
 # their input resources at a release tag of fhir-test-cases into
 # vendor/fhirpath/ and vendor/fhirpath/r5/, check every file against

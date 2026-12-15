@@ -1,0 +1,32 @@
+# Copyright and licence of the files that cannot carry a comment, and of
+# third-party material, which is kept unchanged.
+version = 1
+
+[[annotations]]
+path = ["benchmark/workloads/*.json"]
+SPDX-FileCopyrightText = "© 2023 m-creations GmbH"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+[[annotations]]
+path = ["test/profiles/*.json"]
+SPDX-FileCopyrightText = "© 2024 m-creations GmbH"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# The official metaschemas of JSON Schema, from json-schema.org
+# (repository json-schema-org/json-schema-spec).
+[[annotations]]
+path = ["source/jsonschema/metaschema/**"]
+SPDX-FileCopyrightText = "Copyright (c) 2022 JSON Schema Specification Authors"
+SPDX-License-Identifier = "BSD-3-Clause OR AFL-3.0"
+
+# Tables extracted from the publication of HL7 FHIR release 4.
+[[annotations]]
+path = ["source/fhirpath/model/*.json"]
+SPDX-FileCopyrightText = "Copyright © 2011+ HL7"
+SPDX-License-Identifier = "CC0-1.0"
+
+# The UCUM essence file, verbatim, and the tables generated from it.
+[[annotations]]
+path = ["source/ucum/data/ucum-essence.xml", "source/ucum/data.lisp"]
+SPDX-FileCopyrightText = "Copyright © 1999-2024 Regenstrief Institute, Inc."
+SPDX-License-Identifier = "LicenseRef-UCUM-1.1"

@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: © 2024 m-creations GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Fetch the test cases of fhirpath.js at the pinned commit into
 # vendor/fhirpathjs/ and convert them from YAML to JSON (needs PyYAML).
 set -euo pipefail

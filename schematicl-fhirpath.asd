@@ -1,4 +1,5 @@
-;;;; SPDX-License-Identifier: AGPL-3.0-or-later
+;;; SPDX-FileCopyrightText: © 2024 m-creations GmbH
+;;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 (defsystem "schematicl-fhirpath"
   :description "FHIRPath over parsed JSON: lexer, parser and evaluator,
